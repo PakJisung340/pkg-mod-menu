@@ -21,7 +21,7 @@ jobs:
       - name: Paket build
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm make curl unzip fonts-dejavu-core
+          sudo apt-get install -y clang lld llvm make curl unzip fonts-dejavu-core python3-pil
           for f in /usr/bin/llvm-*-18; do
             n=$(basename "$f" -18)
             [ -e "/usr/bin/$n" ] || sudo ln -s "$f" "/usr/local/bin/$n"
@@ -83,6 +83,14 @@ jobs:
           # ASSETS di Makefile = assets/*/* (hanya subfolder), jadi PRX ditaruh di assets/payload/
           rm -rf assets && mkdir -p assets/payload assets/fonts
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf assets/fonts/jisung.ttf
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf assets/fonts/jisung_bold.ttf
+          # latar belakang UI dari artwork (installer/background.png); tanpa file itu dipakai latar polos
+          mkdir -p assets/ui
+          if [ -f ../installer/background.png ]; then
+            python3 ../tools/make_bg.py ../installer/background.png assets/ui/bg.raw
+          else
+            echo "installer/background.png tidak ada: pakai latar polos"
+          fi
           cp ../installer/assets/scripthook.prx assets/payload/scripthook.prx
           cp ../installer/icon0.png sce_sys/icon0.png
           rm -f sce_sys/param.sfo
