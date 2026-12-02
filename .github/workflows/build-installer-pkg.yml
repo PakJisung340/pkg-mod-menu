@@ -49,7 +49,16 @@ jobs:
           done
           find "$root/samples" -maxdepth 2 > logs/samples.txt
 
+      - name: Pasang libssl1.1 (dibutuhkan PkgTool.Core)
+        run: |
+          set -eux
+          curl -fsSL -o /tmp/libssl1.1.deb http://security.ubuntu.com/ubuntu/pool/main/o/openssl/libssl1.1_1.1.1f-1ubuntu2.24_amd64.deb
+          sudo dpkg -i /tmp/libssl1.1.deb
+
       - name: Siapkan kerangka dan build
+        env:
+          CLR_OPENSSL_VERSION_OVERRIDE: "1.1"
+          DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "1"
         run: |
           set -euxo pipefail
           exec > >(tee logs/prepare-build.log) 2>&1
@@ -77,7 +86,7 @@ jobs:
           cp ../installer/assets/scripthook.prx assets/payload/scripthook.prx
           cp ../installer/icon0.png sce_sys/icon0.png
           rm -f sce_sys/param.sfo
-          sed -i -E 's/^TITLE +:=.*/TITLE       := Jisung Script Installer/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/' Makefile
+          sed -i -E 's/^TITLE +:=.*/TITLE       := Injector Jisung Patch/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/' Makefile
           head -8 Makefile
           make 2>&1 | tee ../logs/make.log
           ls -la
