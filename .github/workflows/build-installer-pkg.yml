@@ -47,32 +47,52 @@ jobs:
           for d in "$root/bin/linux" "$root/bin"; do
             if [ -d "$d" ]; then chmod +x "$d"/* 2>/dev/null || true; echo "$d" >> "$GITHUB_PATH"; fi
           done
-          find "$root/samples" -maxdepth 2 | head -40 | tee logs/samples.txt
+          find "$root/samples" -maxdepth 2 > logs/samples.txt
 
-      - name: Siapkan kerangka
+      - name: Siapkan kerangka dan build
         run: |
           set -euxo pipefail
-          base=$(find "$OO_PS4_TOOLCHAIN/samples" -maxdepth 1 -type d -name 'hello_world*' | head -n1)
-          [ -n "$base" ] || { echo "::error::sampel hello_world tidak ditemukan"; exit 1; }
+          exec > >(tee logs/prepare-build.log) 2>&1
+          S="$OO_PS4_TOOLCHAIN/samples"
+          ls "$S" | tee logs/sample-names.txt
+          # pilih sampel dasar: hello_world kalau ada, kalau tidak yang paling sederhana
+          base=""
+          for n in $(ls "$S" | grep -i '^hello' || true) threading exceptions keyboard; do
+            if [ -f "$S/$n/Makefile" ]; then base="$S/$n"; break; fi
+          done
+          [ -n "$base" ] || base=$(find "$S" -mindepth 2 -maxdepth 2 -name Makefile -printf '%h\n' | head -n1)
+          [ -n "$base" ] || { echo "::error::tidak ada sampel berMakefile"; exit 1; }
+          echo "base=$base"
           cp -r "$base" pkgbuild
           cd pkgbuild
-          find . -maxdepth 2 -name '*.c' -delete
-          mkdir -p src assets
-          cp ../installer/src/main.c src/main.c
+          cat Makefile
+          proj=$(grep -E '^PROJDIR' Makefile | head -n1 | sed -E 's/.*[:?]?=[[:space:]]*//; s/[[:space:]]*$//')
+          [ -d "$proj" ] || proj=$(basename "$base")
+          echo "PROJDIR=$proj"
+          # ganti source sampel dengan installer kita
+          find "$proj" -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.cc' -o -name '*.h' -o -name '*.hpp' \) -delete
+          cp ../installer/src/main.c "$proj/main.c"
+          mkdir -p assets
           cp ../installer/assets/scripthook.prx assets/scripthook.prx
           cp ../installer/icon0.png sce_sys/icon0.png
-          # tambahkan PRX ke daftar file paket (gp4)
-          grep -n 'icon0' Makefile | tee ../logs/makefile-icon-lines.txt
-          sed -i 's#sce_sys/icon0.png#sce_sys/icon0.png assets/scripthook.prx#' Makefile
-          # nama aplikasi
           PkgTool.Core sfo_setentry sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value "Jisung Script Installer" || true
-          cat Makefile | tee ../logs/Makefile.txt
-
-      - name: Build
-        run: |
-          set -o pipefail
-          cd pkgbuild
-          make 2>&1 | tee ../logs/pkg-build.log
+          make 2>&1 | tee ../logs/make.log || true
+          ls -la
+          # pastikan PRX masuk ke paket: sisipkan ke gp4 lalu bangun ulang paket
+          python3 - <<'PY'
+          import glob,re,sys
+          gp4=sorted(glob.glob("*.gp4"))
+          if not gp4: sys.exit("pkg.gp4 tidak ada (make gagal sebelum membuat gp4, lihat make.log)")
+          g=gp4[0]; t=open(g,encoding="utf-8").read()
+          if "assets/scripthook.prx" not in t:
+              t=t.replace("</files>",'    <file orig_path="assets/scripthook.prx" targ_path="assets/scripthook.prx" pfs_compression="enable"/>\n  </files>',1)
+          if 'targ_name="assets"' not in t:
+              t=re.sub(r"(<rootdir>)",r'\1\n      <dir targ_name="assets"/>',t,1)
+          open(g,"w",encoding="utf-8").write(t)
+          print("gp4 dipatch:",g)
+          PY
+          PkgTool.Core pkg_build "$(ls *.gp4 | head -n1)" . 2>&1 | tee ../logs/pkgbuild.log
+          cp ../logs/prepare-build.log ../logs/prepare-build.copy 2>/dev/null || true
 
       - name: Kumpulkan
         run: |
