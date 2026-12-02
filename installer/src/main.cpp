@@ -123,32 +123,92 @@ static bool prx_exists(void)
     return true;
 }
 
+/* true kalau PRX_DST terdaftar di bawah [CUSA00419] pada teks t */
+static bool buf_registered(const char *t)
+{
+    if (!t) return false;
+    char *sec = strstr((char *)t, TITLE_SECTION);
+    if (!sec) return false;
+    char *next = strchr(sec + 1, '[');
+    char *hit = strstr(sec, PRX_DST);
+    return hit && (!next || hit < next);
+}
+
 /* true kalau PRX_DST terdaftar di bawah [CUSA00419] */
 static bool ini_registered(void)
 {
     size_t len = 0;
     char *t = read_all(INI_PATH, &len);
-    bool ok = false;
-    if (t) {
-        char *sec = strstr(t, TITLE_SECTION);
-        if (sec) {
-            char *next = strchr(sec + 1, '[');
-            char *hit = strstr(sec, PRX_DST);
-            ok = hit && (!next || hit < next);
-        }
-        free(t);
-    }
+    bool ok = buf_registered(t);
+    free(t);
     return ok;
+}
+
+/* Baris plugin lama yang bentrok dan harus dibuang otomatis saat pasang Jisung Patch */
+static const char *CONFLICT_LINES[] = {
+    "/data/GoldHEN/plugins/BeachMenu156.prx",
+    "/data/GoldHEN/plugins/Velora.sprx",
+    "/data/GoldHEN/plugins/Oxagon_156.prx",
+    "/data/GoldHEN/plugins/BeachMenu156.prx=true",
+    "/data/GoldHEN/plugins/Velora.sprx=true",
+    "/data/GoldHEN/plugins/Oxagon_156.prx=true",
+};
+
+static bool is_conflict_line(const char *p, size_t ll)
+{
+    while (ll && (*p == ' ' || *p == '\t')) { p++; ll--; }
+    while (ll && (p[ll - 1] == '\r' || p[ll - 1] == ' ' || p[ll - 1] == '\t')) ll--;
+    for (size_t i = 0; i < sizeof(CONFLICT_LINES) / sizeof(CONFLICT_LINES[0]); i++)
+        if (ll == strlen(CONFLICT_LINES[i]) && memcmp(p, CONFLICT_LINES[i], ll) == 0) return true;
+    return false;
+}
+
+/* salinan teks tanpa baris bentrok; *removed = jumlah baris yang dibuang. Caller free(). */
+static char *strip_conflicts(const char *src, size_t len, int *removed)
+{
+    char *out = (char *)malloc(len + 2);
+    if (!out) return NULL;
+    size_t o = 0;
+    const char *p = src;
+    *removed = 0;
+    while (*p) {
+        const char *eol = strchr(p, '\n');
+        size_t ll = eol ? (size_t)(eol - p) : strlen(p);
+        if (is_conflict_line(p, ll)) {
+            (*removed)++;
+        } else {
+            memcpy(out + o, p, ll); o += ll;
+            if (eol) out[o++] = '\n';
+        }
+        p += ll + (eol ? 1 : 0);
+    }
+    out[o] = 0;
+    return out;
 }
 
 static int update_ini_add(void)
 {
     size_t len = 0, len2 = 0;
-    char *old = read_all(INI_PATH, &len);
-    char *out, *chk, *sec = NULL; int r;
+    char *raw = read_all(INI_PATH, &len);
+    char *old = NULL, *out, *chk, *sec = NULL;
+    int r, removed = 0;
 
-    logline("plugins.ini terbaca: %d byte (ada=%d)", (int)len, old != NULL);
-    if (ini_registered()) { free(old); return 0; }
+    logline("plugins.ini terbaca: %d byte (ada=%d)", (int)len, raw != NULL);
+
+    /* buang BeachMenu / Velora / Oxagon dari plugins.ini (di bagian mana pun) */
+    if (raw) {
+        old = strip_conflicts(raw, len, &removed);
+        free(raw);
+        if (!old) return -1;
+        len = strlen(old);
+    }
+    logline("baris plugin bentrok dihapus: %d", removed, 0);
+
+    if (buf_registered(old)) {            /* sudah terdaftar: cukup simpan hasil pembersihan */
+        r = removed ? write_ini(old) : 0;
+        free(old);
+        return r;
+    }
     if (old) sec = strstr(old, TITLE_SECTION);
 
     out = (char *)malloc(len + 512);
@@ -219,8 +279,8 @@ static bool do_install(void)
         return false;
     }
     logline("selesai sukses", 0, 0);
-    snprintf(g_msg, sizeof g_msg, "Mod Menu Jisung Patch terpasang! Buka game CUSA00419.");
-    notify("Jisung Patch terpasang!\nBuka game CUSA00419");
+    snprintf(g_msg, sizeof g_msg, "Mod Menu Jisung Patch terpasang! Buka game GTA 5 JISUNG PATCH.");
+    notify("Jisung Patch terpasang!\nBuka game GTA 5 JISUNG PATCH");
     return true;
 }
 
