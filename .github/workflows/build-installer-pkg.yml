@@ -21,7 +21,7 @@ jobs:
       - name: Paket build
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm make curl unzip
+          sudo apt-get install -y clang lld llvm make curl unzip fonts-dejavu-core
           for f in /usr/bin/llvm-*-18; do
             n=$(basename "$f" -18)
             [ -e "/usr/bin/$n" ] || sudo ln -s "$f" "/usr/local/bin/$n"
@@ -64,13 +64,12 @@ jobs:
           exec > >(tee logs/prepare-build.log) 2>&1
           S="$OO_PS4_TOOLCHAIN/samples"
           ls "$S" | tee logs/sample-names.txt
-          # pilih sampel dasar: hello_world kalau ada, kalau tidak yang paling sederhana
+          # sampel dasar: "font" (sudah memakai FreeType); cadangan: graphics / hello_world
           base=""
-          for n in $(ls "$S" | grep -i '^hello' || true) threading exceptions keyboard; do
+          for n in font graphics hello_world; do
             if [ -f "$S/$n/Makefile" ]; then base="$S/$n"; break; fi
           done
-          [ -n "$base" ] || base=$(find "$S" -mindepth 2 -maxdepth 2 -name Makefile -printf '%h\n' | head -n1)
-          [ -n "$base" ] || { echo "::error::tidak ada sampel berMakefile"; exit 1; }
+          [ -n "$base" ] || { echo "::error::sampel font/graphics tidak ditemukan"; exit 1; }
           echo "base=$base"
           # Makefile sampel memakai nama folder kerja sebagai nama folder source,
           # jadi folder kerja dan folder source harus sama namanya.
@@ -80,13 +79,20 @@ jobs:
           proj=$(basename "$base")
           find "$proj" -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.cc' -o -name '*.h' -o -name '*.hpp' \) -delete
           mv "$proj" "$W.src" && mkdir "$W" && cp -r "$W.src"/. "$W"/ && rm -rf "$W.src"
-          cp ../installer/src/main.c "$W/main.c"
+          cp ../installer/src/main.cpp "$W/main.cpp"
           # ASSETS di Makefile = assets/*/* (hanya subfolder), jadi PRX ditaruh di assets/payload/
-          rm -rf assets && mkdir -p assets/payload
+          rm -rf assets && mkdir -p assets/payload assets/fonts
+          cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf assets/fonts/jisung.ttf
           cp ../installer/assets/scripthook.prx assets/payload/scripthook.prx
           cp ../installer/icon0.png sce_sys/icon0.png
           rm -f sce_sys/param.sfo
-          sed -i -E 's/^TITLE +:=.*/TITLE       := Injector Jisung Patch/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/' Makefile
+          sed -i -E 's/^TITLE +:=.*/TITLE       := Injector Jisung Patch/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/; s/^LIBS +:=.*/LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService/' Makefile
+          # EXTRAFLAGS: aktifkan font + lokasi header _common
+          if grep -qE '^#?EXTRAFLAGS' Makefile; then
+            sed -i -E 's|^#?EXTRAFLAGS +:=.*|EXTRAFLAGS  := -DGRAPHICS_USES_FONT -I$(OO_PS4_TOOLCHAIN)/samples/_common|' Makefile
+          else
+            sed -i '1i EXTRAFLAGS  := -DGRAPHICS_USES_FONT -I$(OO_PS4_TOOLCHAIN)/samples/_common' Makefile
+          fi
           head -8 Makefile
           make 2>&1 | tee ../logs/make.log || true
           ls -la
