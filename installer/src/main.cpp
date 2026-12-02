@@ -20,6 +20,17 @@
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 
+/* Keluar lewat System Service supaya PS4 menutup aplikasi dengan normal (tanpa dialog crash). */
+#if defined(__has_include)
+#  if __has_include(<orbis/SystemService.h>)
+#    include <orbis/SystemService.h>
+#    define HAVE_SYSTEMSERVICE_H 1
+#  endif
+#endif
+#ifndef HAVE_SYSTEMSERVICE_H
+extern "C" int sceSystemServiceLoadExec(const char *path, char *const argv[]);
+#endif
+
 /* Scene2D menyimpan framebuffer sebagai anggota private; kita butuh akses langsung supaya bisa
    menyalin satu frame penuh sekaligus (jauh lebih cepat daripada DrawPixel per piksel). */
 #define class struct     /* anggota Scene2D private secara bawaan (class); jadikan struct = public */
@@ -518,6 +529,17 @@ static void present(void)
     memcpy(scene->frameBuffers[scene->activeFrameBufferIdx], bb, (size_t)W * H * 4);
 }
 
+/* Keluar bersih: tutup controller lalu minta sistem menutup aplikasi (kembali ke Home),
+   bukan return dari main() yang di PS4 dianggap crash (CE-xxxxx). */
+static void exit_app(int pad)
+{
+    if (pad >= 0) scePadClose(pad);
+    sceKernelUsleep(200000);                 /* beri waktu frame terakhir selesai */
+    sceSystemServiceLoadExec("exit", NULL);  /* tidak kembali kalau berhasil */
+    sceKernelUsleep(1000000);
+    sceKernelExit();                         /* cadangan kalau LoadExec gagal */
+}
+
 int main()
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -526,7 +548,8 @@ int main()
     if (!scene->Init(0xC000000, 2)) {
         logline("Scene2D gagal init", 0, 0);
         do_install();            /* tanpa layar: tetap pasang */
-        return 1;
+        exit_app(-1);
+        return 0;
     }
 
     bb    = (uint32_t *)malloc((size_t)W * H * 4);
@@ -542,7 +565,8 @@ int main()
     if (!bb || !bgbuf || !fontOk) {
         logline("font/memori gagal (%d)", fontOk, 0);
         do_install();            /* tanpa tampilan: perilaku lama */
-        return 1;
+        exit_app(-1);
+        return 0;
     }
     load_bg();
 
@@ -589,5 +613,6 @@ int main()
         scene->FrameBufferSwap();
         frameID++;
     }
+    exit_app(pad);
     return 0;
 }
