@@ -79,7 +79,7 @@ jobs:
           proj=$(basename "$base")
           find "$proj" -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.cc' -o -name '*.h' -o -name '*.hpp' \) -delete
           mv "$proj" "$W.src" && mkdir "$W" && cp -r "$W.src"/. "$W"/ && rm -rf "$W.src"
-          cp ../installer/src/main.cpp "$W/main.cpp"
+          if [ -f ../installer/src/main.cpp ]; then cp ../installer/src/main.cpp "$W/main.cpp"; else cp ../installer/src/main.c "$W/main.cpp"; fi
           # ASSETS di Makefile = assets/*/* (hanya subfolder), jadi PRX ditaruh di assets/payload/
           rm -rf assets && mkdir -p assets/payload assets/fonts
           cp /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf assets/fonts/jisung.ttf
