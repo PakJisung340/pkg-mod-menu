@@ -134,6 +134,6 @@ int main(void)
         notify(m);
         return 2;
     }
-    notify("Jisung Script terpasang!\nBuka game CUSA00419");
+    notify("Jisung Patch terpasang!\nBuka game CUSA00419");
     return 0;
 }
