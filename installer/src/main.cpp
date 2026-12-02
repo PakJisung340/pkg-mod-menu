@@ -11,13 +11,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <math.h>
+#include <string>
+#include <iostream>
 #include <sstream>
 
 #include <orbis/libkernel.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 
+/* Scene2D menyimpan framebuffer sebagai anggota private; kita butuh akses langsung supaya bisa
+   menyalin satu frame penuh sekaligus (jauh lebih cepat daripada DrawPixel per piksel). */
+#define class struct     /* anggota Scene2D private secara bawaan (class); jadikan struct = public */
 #include "graphics.h"
+#undef class
 #include "log.h"
 
 #define FRAME_WIDTH   1920
@@ -31,7 +38,9 @@
 #define PRX_DST       PLUGIN_DIR "/" PRX_NAME
 #define INI_PATH      "/data/GoldHEN/plugins.ini"
 #define LOG_PATH      "/data/GoldHEN/jisung_installer.log"
-#define FONT_PATH     "/app0/assets/fonts/jisung.ttf"
+#define FONT_REG      "/app0/assets/fonts/jisung.ttf"
+#define FONT_BOLD     "/app0/assets/fonts/jisung_bold.ttf"
+#define BG_PATH       "/app0/assets/ui/bg.raw"
 
 std::stringstream debugLogStream;
 
@@ -231,50 +240,222 @@ static bool do_uninstall(void)
 
 /* -------------------------------------------------------------------- UI */
 
-static Scene2D *scene;
-static FT_Face fontBig, fontMid, fontSmall;
-static const Color BG     = {14, 14, 22};
-static const Color PANEL  = {28, 28, 44};
-static const Color ACCENT = {255, 168, 0};
-static const Color WHITE  = {240, 240, 240};
-static const Color GREY   = {150, 150, 170};
-static const Color GREEN  = {80, 220, 120};
-static const Color RED    = {240, 90, 90};
-static const Color BLACK  = {10, 10, 10};
+#define W FRAME_WIDTH
+#define H FRAME_HEIGHT
 
-static void text(FT_Face f, int x, int y, const char *s, Color c)
+static Scene2D *scene;
+static FT_Face fReg28, fReg34, fBold34, fBold30, fBold74;
+static uint32_t *bb;      /* frame yang sedang digambar (RAM biasa, boleh dibaca) */
+static uint32_t *bgbuf;   /* latar belakang jadi (artwork + panel) */
+
+static const Color PINK   = {255, 60, 205};
+static const Color PURPLE = {128, 60, 255};
+static const Color WHITE  = {245, 245, 250};
+static const Color LAV    = {200, 185, 255};
+static const Color GREEN  = {90, 235, 140};
+static const Color RED    = {255, 100, 110};
+static const Color BLACK  = {8, 6, 16};
+
+static inline void blend_px(int x, int y, Color c, int a)
 {
-    scene->DrawText((char *)s, f, x, y, BG, c);
+    if (x < 0 || y < 0 || x >= W || y >= H || a <= 0) return;
+    uint32_t *p = &bb[y * W + x];
+    uint32_t d = *p;
+    int dr = (d >> 16) & 255, dg = (d >> 8) & 255, db = d & 255;
+    if (a > 255) a = 255;
+    int r = dr + (((int)c.r - dr) * a) / 255;
+    int g = dg + (((int)c.g - dg) * a) / 255;
+    int b = db + (((int)c.b - db) * a) / 255;
+    *p = 0x80000000u | (r << 16) | (g << 8) | b;
 }
 
-static void draw_frame(int sel, bool prxOk, bool iniOk)
+/* kotak membulat dengan gradasi horizontal c1 -> c2 dan transparansi a */
+static void rrect(int x, int y, int w, int h, int rad, Color c1, Color c2, int a)
+{
+    for (int j = 0; j < h; j++) {
+        int inset = 0;
+        if (j < rad)           { int dy = rad - j;       inset = rad - (int)sqrtf((float)(rad * rad - dy * dy)); }
+        else if (j >= h - rad) { int dy = j - (h - rad); inset = rad - (int)sqrtf((float)(rad * rad - dy * dy)); }
+        for (int i = inset; i < w - inset; i++) {
+            Color c;
+            c.r = (uint8_t)(c1.r + ((int)c2.r - c1.r) * i / (w > 1 ? w - 1 : 1));
+            c.g = (uint8_t)(c1.g + ((int)c2.g - c1.g) * i / (w > 1 ? w - 1 : 1));
+            c.b = (uint8_t)(c1.b + ((int)c2.b - c1.b) * i / (w > 1 ? w - 1 : 1));
+            blend_px(x + i, y + j, c, a);
+        }
+    }
+}
+
+static void rrect_border(int x, int y, int w, int h, int rad, int t, Color c, int a)
+{
+    /* garis tepi = kotak luar dikurangi kotak dalam (digambar sebagai 4 sisi lurus + sudut kasar) */
+    for (int i = rad; i < w - rad; i++)
+        for (int k = 0; k < t; k++) { blend_px(x + i, y + k, c, a); blend_px(x + i, y + h - 1 - k, c, a); }
+    for (int j = rad; j < h - rad; j++)
+        for (int k = 0; k < t; k++) { blend_px(x + k, y + j, c, a); blend_px(x + w - 1 - k, y + j, c, a); }
+    for (int j = 0; j < rad; j++) {
+        int dy = rad - j;
+        int inx = rad - (int)sqrtf((float)(rad * rad - dy * dy));
+        for (int k = 0; k < t; k++) {
+            blend_px(x + inx + k, y + j, c, a);           blend_px(x + w - 1 - inx - k, y + j, c, a);
+            blend_px(x + inx + k, y + h - 1 - j, c, a);   blend_px(x + w - 1 - inx - k, y + h - 1 - j, c, a);
+        }
+    }
+}
+
+static void dot(int cx, int cy, int r, Color c)
+{
+    for (int j = -r; j <= r; j++)
+        for (int i = -r; i <= r; i++)
+            if (i * i + j * j <= r * r) blend_px(cx + i, cy + j, c, 255);
+}
+
+static void arrow(int x, int cy, int hh, Color c)  /* segitiga menghadap kanan */
+{
+    for (int i = 0; i < hh; i++) {
+        int half = (hh - i) * 6 / 10;
+        for (int j = -half; j <= half; j++) blend_px(x + i, cy + j, c, 255);
+    }
+}
+
+static int text_width(FT_Face f, const char *s, int spacing = 0)
+{
+    int w = 0;
+    for (; *s; s++) {
+        FT_UInt gi = FT_Get_Char_Index(f, (unsigned char)*s);
+        if (FT_Load_Glyph(f, gi, FT_LOAD_DEFAULT)) continue;
+        w += (f->glyph->advance.x >> 6) + spacing;
+    }
+    return w;
+}
+
+static void draw_text(FT_Face f, int x, int y, const char *s, Color c, int a = 255, int spacing = 0)
+{
+    FT_GlyphSlot slot = f->glyph;
+    for (; *s; s++) {
+        FT_UInt gi = FT_Get_Char_Index(f, (unsigned char)*s);
+        if (FT_Load_Glyph(f, gi, FT_LOAD_DEFAULT)) continue;
+        if (FT_Render_Glyph(slot, ft_render_mode_normal)) continue;
+        int bx = x + slot->bitmap_left, by = y - slot->bitmap_top;
+        for (int r = 0; r < (int)slot->bitmap.rows; r++)
+            for (int q = 0; q < (int)slot->bitmap.width; q++) {
+                int cov = slot->bitmap.buffer[r * slot->bitmap.pitch + q];
+                if (cov) blend_px(bx + q, by + r, c, cov * a / 255);
+            }
+        x += (slot->advance.x >> 6) + spacing;
+    }
+}
+
+static void draw_text_shadow(FT_Face f, int x, int y, const char *s, Color c, Color sh, int off)
+{
+    draw_text(f, x + off, y + off, s, sh, 200);
+    draw_text(f, x, y, s, c);
+}
+
+/* bungkus teks per kata sesuai lebar maksimum; return jumlah baris */
+static int draw_wrapped(FT_Face f, int x, int y, int maxw, int lineh, const char *s, Color c, int maxLines)
+{
+    char line[200]; int ll = 0, lines = 0;
+    const char *p = s;
+    line[0] = 0;
+    while (*p && lines < maxLines) {
+        char word[100]; int wl = 0;
+        while (*p == ' ') p++;
+        while (*p && *p != ' ' && wl < 99) word[wl++] = *p++;
+        word[wl] = 0;
+        if (!wl) break;
+        char trial[300];
+        snprintf(trial, sizeof trial, "%s%s%s", line, ll ? " " : "", word);
+        if (ll && text_width(f, trial) > maxw) {
+            draw_text(f, x, y + lines * lineh, line, c);
+            lines++; line[0] = 0; ll = 0;
+            if (lines >= maxLines) return lines;
+        }
+        snprintf(line + ll, sizeof line - ll, "%s%s", ll ? " " : "", word);
+        ll = (int)strlen(line);
+    }
+    if (ll && lines < maxLines) { draw_text(f, x, y + lines * lineh, line, c); lines++; }
+    return lines;
+}
+
+/* latar cadangan kalau bg.raw tidak ada: gradasi gelap ungu */
+static void make_fallback_bg(void)
+{
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int t = y * 255 / H;
+            int r = 22 + t / 10, g = 8, b = 40 + t / 6;
+            bgbuf[y * W + x] = 0x80000000u | (r << 16) | (g << 8) | b;
+        }
+}
+
+static void load_bg(void)
+{
+    size_t need = (size_t)W * H * 4, got = 0;
+    FILE *f = fopen(BG_PATH, "rb");
+    if (f) { got = fread(bgbuf, 1, need, f); fclose(f); }
+    if (got != need) { logline("bg.raw tidak ada/rusak (%d byte)", (int)got, 0); make_fallback_bg(); }
+}
+
+/* gambar seluruh UI ke bb */
+static void render(int sel, bool prxOk, bool iniOk, const char *msg, int msgState)
 {
     static const char *items[3] = {"Pasang Mod Menu Jisung Patch", "Hapus Mod Menu", "Keluar"};
+    const int PX = 70, PW = 700;
 
-    scene->FrameBufferFill(BG);
-    scene->DrawRectangle(0, 0, FRAME_WIDTH, 12, ACCENT);
+    memcpy(bb, bgbuf, (size_t)W * H * 4);
 
-    text(fontBig, 200, 190, "INJECTOR JISUNG PATCH", WHITE);
-    text(fontSmall, 204, 250, "Installer Mod Menu untuk GTA V (CUSA00419) via GoldHEN", GREY);
+    /* ---- judul ---- */
+    draw_text(fBold30, PX, 118, "INJECTOR", PINK, 255, 10);
+    rrect(PX, 134, 120, 6, 3, PINK, PURPLE, 255);
+    draw_text_shadow(fBold74, PX - 2, 222, "JISUNG PATCH", WHITE, PURPLE, 4);
+    draw_text(fReg28, PX, 272, "Installer Mod Menu GTA V  |  CUSA00419", LAV, 230);
 
-    /* panel status */
-    scene->DrawRectangle(200, 300, 1520, 150, PANEL);
-    text(fontMid, 240, 360, "Plugin PRX", WHITE);
-    text(fontMid, 760, 360, prxOk ? "Terpasang" : "Belum terpasang", prxOk ? GREEN : RED);
-    text(fontMid, 240, 420, "plugins.ini", WHITE);
-    text(fontMid, 760, 420, iniOk ? "Terdaftar" : "Belum terdaftar", iniOk ? GREEN : RED);
-
-    /* menu */
-    for (int i = 0; i < 3; i++) {
-        int y = 500 + i * 100;
-        bool on = (i == sel);
-        scene->DrawRectangle(200, y, 1520, 80, on ? ACCENT : PANEL);
-        text(fontMid, 240, y + 55, items[i], on ? BLACK : WHITE);
+    /* ---- kartu status ---- */
+    rrect(PX, 318, PW, 156, 18, BLACK, BLACK, 165);
+    rrect_border(PX, 318, PW, 156, 18, 2, PURPLE, 150);
+    rrect(PX, 340, 6, 112, 3, PINK, PURPLE, 255);
+    const char *vals[2]  = { prxOk ? "Terpasang" : "Belum terpasang", iniOk ? "Terdaftar" : "Belum terdaftar" };
+    bool ok[2] = { prxOk, iniOk };
+    const char *labs[2]  = { "Plugin PRX", "plugins.ini" };
+    for (int i = 0; i < 2; i++) {
+        int by = 384 + i * 54;
+        draw_text(fReg34, PX + 36, by, labs[i], WHITE, 235);
+        int vx = PX + 360;                       /* kolom nilai rata kiri, titik sejajar */
+        draw_text(fBold34, vx, by, vals[i], ok[i] ? GREEN : RED);
+        dot(vx - 26, by - 12, 9, ok[i] ? GREEN : RED);
     }
 
-    /* pesan hasil + petunjuk */
-    text(fontSmall, 204, 850, g_msg, WHITE);
-    text(fontSmall, 204, 990, "D-Pad Atas/Bawah: Pilih    X: Jalankan    O: Keluar", GREY);
+    /* ---- menu ---- */
+    for (int i = 0; i < 3; i++) {
+        int y = 512 + i * 112, h = 92;
+        bool on = (i == sel);
+        if (on) {
+            rrect(PX - 4, y - 4, PW + 8, h + 8, 24, PINK, PURPLE, 70);   /* cahaya di luar */
+            rrect(PX, y, PW, h, 20, PINK, PURPLE, 255);
+            rrect_border(PX, y, PW, h, 20, 2, WHITE, 200);
+            arrow(PX + 30, y + h / 2, 22, WHITE);
+            draw_text(fBold34, PX + 72, y + 59, items[i], WHITE);
+        } else {
+            rrect(PX, y, PW, h, 20, BLACK, BLACK, 150);
+            rrect_border(PX, y, PW, h, 20, 2, LAV, 70);
+            draw_text(fReg34, PX + 72, y + 59, items[i], WHITE, 225);
+        }
+    }
+
+    /* ---- kotak pesan ---- */
+    rrect(PX, 862, PW, 104, 18, BLACK, BLACK, 165);
+    Color mc = msgState == 1 ? GREEN : (msgState == 2 ? RED : LAV);
+    rrect(PX, 878, 6, 72, 3, mc, mc, 255);
+    draw_wrapped(fReg28, PX + 32, 905, PW - 64, 36, msg, WHITE, 2);
+
+    /* ---- petunjuk ---- */
+    draw_text(fReg28, PX, 1032, "Atas/Bawah: Pilih     X: Jalankan     O: Keluar", LAV, 200);
+}
+
+static void present(void)
+{
+    memcpy(scene->frameBuffers[scene->activeFrameBufferIdx], bb, (size_t)W * H * 4);
 }
 
 int main()
@@ -288,13 +469,22 @@ int main()
         return 1;
     }
 
-    if (!scene->InitFont(&fontBig, FONT_PATH, 76) ||
-        !scene->InitFont(&fontMid, FONT_PATH, 44) ||
-        !scene->InitFont(&fontSmall, FONT_PATH, 32)) {
-        logline("font gagal dimuat", 0, 0);
+    bb    = (uint32_t *)malloc((size_t)W * H * 4);
+    bgbuf = (uint32_t *)malloc((size_t)W * H * 4);
+
+    bool fontOk = scene->InitFont(&fReg28, FONT_REG, 28) && scene->InitFont(&fReg34, FONT_REG, 34);
+    /* huruf tebal: kalau file bold tidak ada, pakai yang reguler */
+    if (!scene->InitFont(&fBold34, FONT_BOLD, 34) || !scene->InitFont(&fBold30, FONT_BOLD, 30) ||
+        !scene->InitFont(&fBold74, FONT_BOLD, 74)) {
+        fBold34 = fReg34;
+        fontOk = fontOk && scene->InitFont(&fBold30, FONT_REG, 30) && scene->InitFont(&fBold74, FONT_REG, 74);
+    }
+    if (!bb || !bgbuf || !fontOk) {
+        logline("font/memori gagal (%d)", fontOk, 0);
         do_install();            /* tanpa tampilan: perilaku lama */
         return 1;
     }
+    load_bg();
 
     /* controller */
     int pad = -1, userID = 0;
@@ -305,9 +495,10 @@ int main()
     sceUserServiceGetInitialUser(&userID);
     pad = scePadOpen(userID, 0, 0, NULL);
 
-    int sel = 0, frameID = 0;
+    int sel = 0, frameID = 0, msgState = 0;
     unsigned prev = 0xFFFFFFFFu; /* anggap semua tombol "sedang ditahan" sampai dilepas */
     bool prxOk = prx_exists(), iniOk = ini_registered();
+    bool dirty = true;
 
     for (;;) {
         OrbisPadData d;
@@ -318,19 +509,21 @@ int main()
         prev = cur;
 
         if (frameID > 20) {
-            if (pressed & ORBIS_PAD_BUTTON_UP)   sel = (sel + 2) % 3;
-            if (pressed & ORBIS_PAD_BUTTON_DOWN) sel = (sel + 1) % 3;
+            if (pressed & ORBIS_PAD_BUTTON_UP)   { sel = (sel + 2) % 3; dirty = true; }
+            if (pressed & ORBIS_PAD_BUTTON_DOWN) { sel = (sel + 1) % 3; dirty = true; }
             if (pressed & ORBIS_PAD_BUTTON_CIRCLE) break;
             if (pressed & ORBIS_PAD_BUTTON_CROSS) {
-                if (sel == 0) do_install();
-                else if (sel == 1) do_uninstall();
+                if (sel == 0)      msgState = do_install() ? 1 : 2;
+                else if (sel == 1) msgState = do_uninstall() ? 1 : 2;
                 else break;
                 prxOk = prx_exists();
                 iniOk = ini_registered();
+                dirty = true;
             }
         }
 
-        draw_frame(sel, prxOk, iniOk);
+        if (dirty) { render(sel, prxOk, iniOk, g_msg, msgState); dirty = false; }
+        present();
         scene->SubmitFlip(frameID);
         scene->FrameWait(frameID);
         scene->FrameBufferSwap();
