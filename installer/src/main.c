@@ -1,6 +1,6 @@
 /*
  * Installer scripthook.prx untuk PS4 (homebrew FPKG, OpenOrbis).
- * Saat dibuka: salin /app0/assets/scripthook.prx ke /data/GoldHEN/plugins/ lalu pastikan
+ * Saat dibuka: salin /app0/assets/payload/scripthook.prx ke /data/GoldHEN/plugins/ lalu pastikan
  * /data/GoldHEN/plugins.ini memuat baris plugin di bawah bagian [CUSA00419].
  * Hasil ditampilkan lewat notifikasi layar. Tidak menyentuh file game.
  */
@@ -10,7 +10,7 @@
 
 #define TITLE_SECTION "[CUSA00419]"
 #define PRX_NAME      "scripthook.prx"
-#define PRX_SRC       "/app0/assets/" PRX_NAME
+#define PRX_SRC       "/app0/assets/payload/" PRX_NAME
 #define PLUGIN_DIR    "/data/GoldHEN/plugins"
 #define PRX_DST       PLUGIN_DIR "/" PRX_NAME
 #define INI_PATH      "/data/GoldHEN/plugins.ini"
