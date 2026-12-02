@@ -88,9 +88,30 @@ jobs:
           rm -f sce_sys/param.sfo
           sed -i -E 's/^TITLE +:=.*/TITLE       := Injector Jisung Patch/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/' Makefile
           head -8 Makefile
-          make 2>&1 | tee ../logs/make.log
+          make 2>&1 | tee ../logs/make.log || true
           ls -la
-          grep -c 'scripthook.prx' pkg.gp4 | tee ../logs/gp4-prx-count.txt
+          test -f pkg.gp4 || { echo "::error::pkg.gp4 tidak dibuat"; exit 1; }
+          cp pkg.gp4 ../logs/pkg-before.gp4
+          # lengkapi daftar folder di gp4: setiap folder pada path file harus ada di <rootdir>
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          tree = ET.parse("pkg.gp4"); root = tree.getroot()
+          rd = root.find(".//rootdir")
+          if rd is None: raise SystemExit("rootdir tidak ada di gp4")
+          for f in root.iter("file"):
+              parts = f.get("targ_path").split("/")[:-1]
+              node = rd
+              for part in parts:
+                  nxt = next((d for d in node.findall("dir") if d.get("targ_name") == part), None)
+                  if nxt is None:
+                      nxt = ET.SubElement(node, "dir", {"targ_name": part})
+                  node = nxt
+          tree.write("pkg.gp4", encoding="UTF-8", xml_declaration=True)
+          print(open("pkg.gp4").read())
+          PY
+          cp pkg.gp4 ../logs/pkg-after.gp4
+          PkgTool.Core pkg_build pkg.gp4 . 2>&1 | tee ../logs/pkgbuild.log
+          ls -la *.pkg
 
       - name: Kumpulkan
         run: |
