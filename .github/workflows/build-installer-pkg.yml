@@ -63,41 +63,30 @@ jobs:
           [ -n "$base" ] || base=$(find "$S" -mindepth 2 -maxdepth 2 -name Makefile -printf '%h\n' | head -n1)
           [ -n "$base" ] || { echo "::error::tidak ada sampel berMakefile"; exit 1; }
           echo "base=$base"
-          cp -r "$base" pkgbuild
-          cd pkgbuild
-          cat Makefile
-          proj=$(grep -E '^PROJDIR' Makefile | head -n1 | sed -E 's/.*[:?]?=[[:space:]]*//; s/[[:space:]]*$//')
-          [ -d "$proj" ] || proj=$(basename "$base")
-          echo "PROJDIR=$proj"
-          # ganti source sampel dengan installer kita
+          # Makefile sampel memakai nama folder kerja sebagai nama folder source,
+          # jadi folder kerja dan folder source harus sama namanya.
+          W=jisung_installer
+          cp -r "$base" "$W"
+          cd "$W"
+          proj=$(basename "$base")
           find "$proj" -type f \( -name '*.c' -o -name '*.cpp' -o -name '*.cc' -o -name '*.h' -o -name '*.hpp' \) -delete
-          cp ../installer/src/main.c "$proj/main.c"
-          mkdir -p assets
-          cp ../installer/assets/scripthook.prx assets/scripthook.prx
+          mv "$proj" "$W.src" && mkdir "$W" && cp -r "$W.src"/. "$W"/ && rm -rf "$W.src"
+          cp ../installer/src/main.c "$W/main.c"
+          # ASSETS di Makefile = assets/*/* (hanya subfolder), jadi PRX ditaruh di assets/payload/
+          rm -rf assets && mkdir -p assets/payload
+          cp ../installer/assets/scripthook.prx assets/payload/scripthook.prx
           cp ../installer/icon0.png sce_sys/icon0.png
-          PkgTool.Core sfo_setentry sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value "Jisung Script Installer" || true
-          make 2>&1 | tee ../logs/make.log || true
+          rm -f sce_sys/param.sfo
+          sed -i -E 's/^TITLE +:=.*/TITLE       := Jisung Script Installer/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/' Makefile
+          head -8 Makefile
+          make 2>&1 | tee ../logs/make.log
           ls -la
-          # pastikan PRX masuk ke paket: sisipkan ke gp4 lalu bangun ulang paket
-          python3 - <<'PY'
-          import glob,re,sys
-          gp4=sorted(glob.glob("*.gp4"))
-          if not gp4: sys.exit("pkg.gp4 tidak ada (make gagal sebelum membuat gp4, lihat make.log)")
-          g=gp4[0]; t=open(g,encoding="utf-8").read()
-          if "assets/scripthook.prx" not in t:
-              t=t.replace("</files>",'    <file orig_path="assets/scripthook.prx" targ_path="assets/scripthook.prx" pfs_compression="enable"/>\n  </files>',1)
-          if 'targ_name="assets"' not in t:
-              t=re.sub(r"(<rootdir>)",r'\1\n      <dir targ_name="assets"/>',t,1)
-          open(g,"w",encoding="utf-8").write(t)
-          print("gp4 dipatch:",g)
-          PY
-          PkgTool.Core pkg_build "$(ls *.gp4 | head -n1)" . 2>&1 | tee ../logs/pkgbuild.log
-          cp ../logs/prepare-build.log ../logs/prepare-build.copy 2>/dev/null || true
+          grep -c 'scripthook.prx' pkg.gp4 | tee ../logs/gp4-prx-count.txt
 
       - name: Kumpulkan
         run: |
           mkdir -p out
-          find pkgbuild -name '*.pkg' -exec cp {} out/ \;
+          find jisung_installer -name '*.pkg' -exec cp {} out/ \;
           ls -la out
           [ -n "$(ls out/*.pkg 2>/dev/null)" ] || { echo "::error::tidak ada .pkg dihasilkan"; exit 1; }
 
