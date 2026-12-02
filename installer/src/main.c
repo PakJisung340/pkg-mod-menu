@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 
 #define TITLE_SECTION "[CUSA00419]"
 #define PRX_NAME      "scripthook.prx"
@@ -72,20 +73,46 @@ static char *read_all(const char *path, size_t *len)
     return b;
 }
 
-/* Pastikan PRX_DST ada di bawah [CUSA00419]. Return 0 sukses (termasuk "sudah ada"). */
+#define LOG_PATH "/data/GoldHEN/jisung_installer.log"
+
+static void logline(const char *fmt, int a, int b)
+{
+    FILE *f = fopen(LOG_PATH, "ab");
+    if (!f) return;
+    fprintf(f, fmt, a, b);
+    fputc('\n', f);
+    fclose(f);
+}
+
+/* Tulis isi ke INI_PATH; kalau gagal dibuka, hapus file lama lalu buat baru. */
+static int write_ini(const char *data)
+{
+    FILE *f = fopen(INI_PATH, "wb");
+    if (!f) {
+        logline("fopen(plugins.ini) gagal errno=%d", errno, 0);
+        remove(INI_PATH);
+        f = fopen(INI_PATH, "wb");
+    }
+    if (!f) { logline("buat ulang plugins.ini gagal errno=%d", errno, 0); return -2; }
+    if (fwrite(data, 1, strlen(data), f) != strlen(data)) { fclose(f); return -7; }
+    fclose(f);
+    return 0;
+}
+
+/* Pastikan PRX_DST ada di bawah [CUSA00419]. Return 0 sukses (sudah diverifikasi dengan membaca ulang). */
 static int update_ini(void)
 {
-    size_t len = 0;
+    size_t len = 0, len2 = 0;
     char *old = read_all(INI_PATH, &len);
-    char *out; size_t cap; char *sec = NULL; FILE *f;
+    char *out, *chk, *sec = NULL; size_t cap; int r;
 
-    if (old && strstr(old, PRX_DST)) {
-        /* sudah terdaftar: cukup kalau barisnya ada di bagian yang benar */
+    logline("plugins.ini terbaca: %d byte (ada=%d)", (int)len, old != NULL);
+    if (old) {
         sec = strstr(old, TITLE_SECTION);
         if (sec) {
             char *next = strchr(sec + 1, '[');
             char *hit = strstr(sec, PRX_DST);
-            if (hit && (!next || hit < next)) { free(old); return 0; }
+            if (hit && (!next || hit < next)) { free(old); return 0; } /* sudah terdaftar */
         }
     }
     cap = len + 512;
@@ -93,8 +120,7 @@ static int update_ini(void)
     if (!out) { free(old); return -1; }
     out[0] = 0;
 
-    if (old && (sec = strstr(old, TITLE_SECTION)) != NULL) {
-        /* sisipkan baris tepat setelah header bagian */
+    if (old && sec) {
         char *eol = strchr(sec, '\n');
         size_t head = eol ? (size_t)(eol - old) + 1 : len;
         memcpy(out, old, head); out[head] = 0;
@@ -106,11 +132,14 @@ static int update_ini(void)
         if (old && len && old[len - 1] != '\n') strcat(out, "\n");
         strcat(out, TITLE_SECTION "\n" PRX_DST "\n");
     }
-    f = fopen(INI_PATH, "wb");
-    if (!f) { free(old); free(out); return -2; }
-    fwrite(out, 1, strlen(out), f);
-    fclose(f);
+    r = write_ini(out);
     free(old); free(out);
+    if (r != 0) return r;
+
+    /* verifikasi: baca ulang dan pastikan barisnya benar-benar ada */
+    chk = read_all(INI_PATH, &len2);
+    if (!chk || !strstr(chk, PRX_DST)) { free(chk); logline("verifikasi plugins.ini gagal", 0, 0); return -6; }
+    free(chk);
     return 0;
 }
 
@@ -130,10 +159,11 @@ int main(void)
     r = update_ini();
     if (r != 0) {
         char m[128];
-        snprintf(m, sizeof m, "PRX tersalin, plugins.ini gagal (kode %d)", r);
+        snprintf(m, sizeof m, "PRX tersalin, plugins.ini gagal (kode %d, errno %d)", r, errno);
         notify(m);
         return 2;
     }
+    logline("selesai sukses", 0, 0);
     notify("Jisung Patch terpasang!\nBuka game CUSA00419");
     return 0;
 }
