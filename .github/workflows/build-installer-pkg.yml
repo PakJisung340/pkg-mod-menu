@@ -94,7 +94,7 @@ jobs:
           cp ../installer/assets/scripthook.prx assets/payload/scripthook.prx
           cp ../installer/icon0.png sce_sys/icon0.png
           rm -f sce_sys/param.sfo
-          sed -i -E 's/^TITLE +:=.*/TITLE       := Injector Jisung Patch/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/; s/^LIBS +:=.*/LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService/' Makefile
+          sed -i -E 's/^TITLE +:=.*/TITLE       := Injector Jisung Patch/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/; s/^LIBS +:=.*/LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceSystemService/' Makefile
           # EXTRAFLAGS: aktifkan font + lokasi header _common
           if grep -qE '^#?EXTRAFLAGS' Makefile; then
             sed -i -E 's|^#?EXTRAFLAGS +:=.*|EXTRAFLAGS  := -DGRAPHICS_USES_FONT -I$(OO_PS4_TOOLCHAIN)/samples/_common|' Makefile
