@@ -537,7 +537,7 @@ static void exit_app(int pad)
     sceKernelUsleep(200000);                 /* beri waktu frame terakhir selesai */
     sceSystemServiceLoadExec("exit", NULL);  /* tidak kembali kalau berhasil */
     sceKernelUsleep(1000000);
-    sceKernelExit();                         /* cadangan kalau LoadExec gagal */
+    exit(0);                                 /* cadangan kalau LoadExec gagal */
 }
 
 int main()
