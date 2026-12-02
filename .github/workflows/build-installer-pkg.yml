@@ -1,0 +1,94 @@
+# Bangun FPKG installer (homebrew) yang memasang scripthook.prx otomatis.
+# BELUM diuji. Memakai contoh hello_world milik OpenOrbis sebagai kerangka (Makefile + sce_sys),
+# jadi kalau tata letak sampel berubah langkah "Siapkan kerangka" bisa gagal: kirim log-nya.
+#
+# Cara pakai: taruh scripthook.prx hasil build-prx di installer/assets/scripthook.prx, commit,
+# lalu jalankan workflow ini. Hasil: artifact "installer-pkg" berisi file .pkg.
+name: build-installer-pkg
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pkg:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cek PRX
+        run: test -f installer/assets/scripthook.prx || { echo "::error::installer/assets/scripthook.prx belum ada"; exit 1; }
+
+      - name: Paket build
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm make curl unzip
+          for f in /usr/bin/llvm-*-18; do
+            n=$(basename "$f" -18)
+            [ -e "/usr/bin/$n" ] || sudo ln -s "$f" "/usr/local/bin/$n"
+          done
+
+      - name: Unduh OpenOrbis toolchain
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir -p logs tc oo
+          gh release view --repo OpenOrbis/OpenOrbis-PS4-Toolchain --json assets -q '.assets[].name' | tee logs/oo-assets.txt
+          asset=$(grep -iE 'linux' logs/oo-assets.txt | head -n1 || true)
+          [ -n "$asset" ] || asset=$(grep -iE '\.(zip|tar\.gz|tgz)$' logs/oo-assets.txt | head -n1)
+          gh release download --repo OpenOrbis/OpenOrbis-PS4-Toolchain --pattern "$asset" --dir tc
+          case "$asset" in
+            *.zip) unzip -q "tc/$asset" -d oo ;;
+            *) tar xzf "tc/$asset" -C oo ;;
+          esac
+          linkx=$(find "$PWD/oo" -name link.x | head -n1)
+          root=$(dirname "$linkx")
+          echo "OO_PS4_TOOLCHAIN=$root" >> "$GITHUB_ENV"
+          for d in "$root/bin/linux" "$root/bin"; do
+            if [ -d "$d" ]; then chmod +x "$d"/* 2>/dev/null || true; echo "$d" >> "$GITHUB_PATH"; fi
+          done
+          find "$root/samples" -maxdepth 2 | head -40 | tee logs/samples.txt
+
+      - name: Siapkan kerangka
+        run: |
+          set -euxo pipefail
+          base=$(find "$OO_PS4_TOOLCHAIN/samples" -maxdepth 1 -type d -name 'hello_world*' | head -n1)
+          [ -n "$base" ] || { echo "::error::sampel hello_world tidak ditemukan"; exit 1; }
+          cp -r "$base" pkgbuild
+          cd pkgbuild
+          find . -maxdepth 2 -name '*.c' -delete
+          mkdir -p src assets
+          cp ../installer/src/main.c src/main.c
+          cp ../installer/assets/scripthook.prx assets/scripthook.prx
+          cp ../installer/icon0.png sce_sys/icon0.png
+          # tambahkan PRX ke daftar file paket (gp4)
+          grep -n 'icon0' Makefile | tee ../logs/makefile-icon-lines.txt
+          sed -i 's#sce_sys/icon0.png#sce_sys/icon0.png assets/scripthook.prx#' Makefile
+          # nama aplikasi
+          PkgTool.Core sfo_setentry sce_sys/param.sfo TITLE --type Utf8 --maxsize 128 --value "Jisung Script Installer" || true
+          cat Makefile | tee ../logs/Makefile.txt
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cd pkgbuild
+          make 2>&1 | tee ../logs/pkg-build.log
+
+      - name: Kumpulkan
+        run: |
+          mkdir -p out
+          find pkgbuild -name '*.pkg' -exec cp {} out/ \;
+          ls -la out
+          [ -n "$(ls out/*.pkg 2>/dev/null)" ] || { echo "::error::tidak ada .pkg dihasilkan"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-pkg
+          path: out/
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-log
+          path: logs/
+          if-no-files-found: ignore
