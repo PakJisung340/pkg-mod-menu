@@ -160,9 +160,13 @@ static const char *CONFLICT_LINES[] = {
     "/data/GoldHEN/plugins/BeachMenu156.prx",
     "/data/GoldHEN/plugins/Velora.sprx",
     "/data/GoldHEN/plugins/Oxagon_156.prx",
+    "/data/GoldHEN/plugins/dimz.prx",
+    "/data/GoldHEN/plugins/orbx.prx",
     "/data/GoldHEN/plugins/BeachMenu156.prx=true",
     "/data/GoldHEN/plugins/Velora.sprx=true",
     "/data/GoldHEN/plugins/Oxagon_156.prx=true",
+      "/data/GoldHEN/plugins/dimz.prx=true",
+       "/data/GoldHEN/plugins/orbx.prx=true",
 };
 
 static bool is_conflict_line(const char *p, size_t ll)
