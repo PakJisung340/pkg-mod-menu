@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <sys/stat.h>   /* chmod */
 #include <math.h>
 #include <string>
 #include <iostream>
@@ -124,6 +125,18 @@ static int write_ini(const char *data)
     if (fwrite(data, 1, n, f) != n) { fclose(f); return -7; }
     fclose(f);
     return 0;
+}
+
+/* ---- proteksi PRX: izin hanya-baca (r--r--r--) ----
+   Catatan: izin file hanya berlaku untuk klien yang tidak berjalan sebagai root.
+   FTP bawaan PS4 jailbreak umumnya root, jadi ini lapisan pencegah, bukan jaminan mutlak. */
+#define PRX_MODE_LOCKED   0444
+#define PRX_MODE_UNLOCKED 0666
+
+static void prx_unlock(void) { chmod(PRX_DST, PRX_MODE_UNLOCKED); }   /* sebelum timpa/hapus */
+static void prx_lock(void)
+{
+    if (chmod(PRX_DST, PRX_MODE_LOCKED) != 0) logline("chmod 0444 PRX gagal errno=%d", errno, 0);
 }
 
 static bool prx_exists(void)
@@ -281,7 +294,9 @@ static bool do_install(void)
 {
     sceKernelMkdir("/data/GoldHEN", 0777);
     sceKernelMkdir(PLUGIN_DIR, 0777);
+    prx_unlock();                     /* kalau sudah ada & terkunci, buka dulu supaya bisa ditimpa */
     int r = copy_file(PRX_SRC, PRX_DST);
+    if (r == 0) prx_lock();           /* kunci: hanya-baca */
     if (r != 0) {
         snprintf(g_msg, sizeof g_msg, "GAGAL salin PRX (kode %d). Pastikan GoldHEN aktif.", r);
         notify("Install gagal: salin PRX");
@@ -302,6 +317,7 @@ static bool do_install(void)
 static bool do_uninstall(void)
 {
     int r = update_ini_remove();
+    prx_unlock();                     /* PRX terkunci hanya-baca; buka dulu agar installer bisa menghapus */
     remove(PRX_DST);
     if (r != 0) {
         snprintf(g_msg, sizeof g_msg, "Hapus dari plugins.ini GAGAL (kode %d).", r);
