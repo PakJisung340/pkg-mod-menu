@@ -91,28 +91,57 @@ static void notify(const char *msg)
 
 static void (*g_redraw)(void) = NULL;   /* diisi main() kalau tampilan aktif */
 static char g_msg[160] = "Pilih menu lalu tekan X.";
+static int g_prog = -1;                 /* progres 0..100 untuk bar di kotak pesan; -1 = bar disembunyikan */
+static int g_pbase = 0, g_pspan = 100;  /* rentang bar yang dipakai copy_file (base .. base+span) */
+static int g_sel = 0;                   /* menu yang sedang dipilih (dipakai saat menggambar ulang) */
+static unsigned long long g_ctotal = 0, g_csize = 0;   /* byte terbaca / ukuran sumber, untuk pesan galat */
 
-/* label != NULL: tampilkan persentase di layar (untuk file besar) */
+/* set progres + pesan lalu gambar ulang (kalau tampilan aktif) */
+static void step(int prog, const char *msg)
+{
+    g_prog = prog;
+    snprintf(g_msg, sizeof g_msg, "%s", msg);
+    if (g_redraw) g_redraw();
+}
+
+/* label != NULL: tampilkan persentase + bar progres di layar.
+   Kode: 0 ok, -1 sumber tak bisa dibuka, -2 tujuan tak bisa dibuat, -3 memori, -4 gagal tulis,
+   -5 kosong, -6 galat baca (ukuran tidak cocok), -9 ukuran file tujuan tidak sama dengan yang ditulis. */
 static int copy_file(const char *src, const char *dst, const char *label = NULL)
 {
-    FILE *in = fopen(src, "rb"), *out;
+    FILE *in, *out;
     char *buf; size_t n;
-    unsigned long long total = 0, size = 0;
+    unsigned long long total = 0, size = 0, size2 = 0, dsz = 0;
     int last = -1;
-    struct stat st;
-    if (!in) return -1;
+    struct stat st, ds;
+    const size_t CHUNK = 256 * 1024;
+
+    errno = 0;                          /* supaya errno yang tampil bukan sisa dari mkdir */
+    g_ctotal = g_csize = 0;
+    in = fopen(src, "rb");
+    if (!in) { logline("buka sumber gagal errno=%d", errno, 0); return -1; }
     if (stat(src, &st) == 0) size = (unsigned long long)st.st_size;
+    if (fseek(in, 0, SEEK_END) == 0) {  /* ukuran kedua lewat ftell, sebagai pembanding stat */
+        long e = ftell(in);
+        if (e > 0) size2 = (unsigned long long)e;
+        fseek(in, 0, SEEK_SET);
+    }
+    if (!size) size = size2;
+    g_csize = size;
     out = fopen(dst, "wb");
-    if (!out) { fclose(in); return -2; }
-    buf = (char *)malloc(1 << 20);
+    if (!out) { logline("buka tujuan gagal errno=%d", errno, 0); fclose(in); return -2; }
+    buf = (char *)malloc(CHUNK);
     if (!buf) { fclose(in); fclose(out); return -3; }
-    while ((n = fread(buf, 1, 1 << 20, in)) > 0) {
+    while ((n = fread(buf, 1, CHUNK, in)) > 0) {
         if (fwrite(buf, 1, n, out) != n) { free(buf); fclose(in); fclose(out); return -4; }
         total += n;
+        g_ctotal = total;
         if (label && size && g_redraw) {
             int pct = (int)(total * 100 / size);
+            if (pct > 100) pct = 100;
             if (pct != last) {
                 last = pct;
+                g_prog = g_pbase + pct * g_pspan / 100;
                 snprintf(g_msg, sizeof g_msg, "Menyalin %s... %d%% (jangan tutup aplikasi)", label, pct);
                 g_redraw();
             }
@@ -121,8 +150,16 @@ static int copy_file(const char *src, const char *dst, const char *label = NULL)
     bool readErr = ferror(in) != 0;
     free(buf); fclose(in);
     if (fclose(out) != 0) return -4;
-    if (readErr || (size && total != size)) return -6;
-    return total ? 0 : -5;
+    if (stat(dst, &ds) == 0) dsz = (unsigned long long)ds.st_size;
+    logline("salin: %d KB terbaca dari %d KB", (int)(total / 1024), (int)(size / 1024));
+    logline("  ferror=%d, ukuran tujuan=%d KB", readErr, (int)(dsz / 1024));
+    if (!total) return -5;
+    if (dsz != total) return -9;        /* yang tertulis harus sama dengan yang terbaca */
+    /* Dulu: ukuran sumber (stat) harus persis sama, sehingga salinan yang utuh pun ditolak (-6)
+       kalau stat di /app0 memberi angka lain. Sekarang cukup: tidak ada galat baca, atau ukurannya cocok. */
+    bool sizeOk = (total == size || total == size2);
+    if (readErr && !sizeOk) return -6;
+    return 0;
 }
 
 static char *read_all(const char *path, size_t *len)
@@ -398,14 +435,19 @@ static bool remove_tree(const std::string &dir, int depth = 0)
 static int install_rpf(void)
 {
     /* folder mod lama dibersihkan total sebelum memasang yang baru */
+    step(12, "Membersihkan folder AFR lama...");
     if (!remove_tree(AFR_TITLE_DIR)) { logline("hapus folder AFR lama gagal", 0, 0); return -8; }
     sceKernelMkdir("/data/GoldHEN/AFR", 0777);
     sceKernelMkdir(AFR_TITLE_DIR, 0777);
     sceKernelMkdir(RPF_DIR, 0777);
+    g_pbase = 15; g_pspan = 75;                       /* bar 15% .. 90% */
     int r = copy_file(RPF_SRC, RPF_TMP, "update.rpf");
-    if (r == 0 && rename(RPF_TMP, RPF_DST) != 0) {
-        remove(RPF_DST);
-        if (rename(RPF_TMP, RPF_DST) != 0) r = -7;
+    if (r == 0) {
+        step(92, "Memasang update.rpf...");
+        if (rename(RPF_TMP, RPF_DST) != 0) {
+            remove(RPF_DST);
+            if (rename(RPF_TMP, RPF_DST) != 0) r = -7;
+        }
     }
     if (r != 0) remove(RPF_TMP);
     return r;
@@ -413,63 +455,82 @@ static int install_rpf(void)
 
 static bool do_install(void)
 {
+    step(2, "Menyiapkan folder plugin...");
     sceKernelMkdir("/data/GoldHEN", 0777);
     sceKernelMkdir(PLUGIN_DIR, 0777);
     prx_unlock();                     /* kalau sudah ada & terkunci, buka dulu supaya bisa ditimpa */
-    int r = copy_file(PRX_SRC, PRX_DST);
+    g_pbase = 5; g_pspan = 70;                        /* bar 5% .. 75% */
+    int r = copy_file(PRX_SRC, PRX_DST, "scripthook.prx");
     if (r == 0) prx_lock();           /* kunci: hanya-baca */
     if (r != 0) {
-        snprintf(g_msg, sizeof g_msg, "GAGAL salin PRX (kode %d). Pastikan GoldHEN aktif.", r);
+        g_prog = -1;
+        if (r == -1) snprintf(g_msg, sizeof g_msg, "GAGAL: scripthook.prx tidak ada di dalam PKG (kode -1). Build ulang PKG.");
+        else snprintf(g_msg, sizeof g_msg, "GAGAL salin PRX (kode %d, terbaca %d dari %d KB). Pastikan GoldHEN aktif.",
+                      r, (int)(g_ctotal / 1024), (int)(g_csize / 1024));
         notify("Install gagal: salin PRX");
         return false;
     }
+    step(80, "Mendaftarkan plugin di plugins.ini...");
     r = update_ini_add();
     if (r != 0) {
+        g_prog = -1;
         snprintf(g_msg, sizeof g_msg, "PRX tersalin, plugins.ini GAGAL (kode %d, errno %d).", r, errno);
         notify("PRX tersalin, plugins.ini gagal");
         return false;
     }
     logline("selesai sukses", 0, 0);
-    snprintf(g_msg, sizeof g_msg, "Mod Menu Jisung Patch terpasang! Buka game GTA 5 JISUNG PATCH.");
+    step(100, "Mod Menu Jisung Patch terpasang! Buka game GTA 5 JISUNG PATCH.");
     notify("Jisung Patch terpasang!\nBuka game GTA 5 JISUNG PATCH");
     return true;
 }
 
 static bool do_install_rpf(void)
 {
+    step(2, "Menyiapkan folder plugin...");
     sceKernelMkdir("/data/GoldHEN", 0777);
     sceKernelMkdir(PLUGIN_DIR, 0777);
-    int r = copy_file(AFR_SRC, AFR_DST);
+    g_pbase = 4; g_pspan = 6;                         /* bar 4% .. 10% */
+    int r = copy_file(AFR_SRC, AFR_DST, "afr.prx");
     if (r != 0) {
-        snprintf(g_msg, sizeof g_msg, "GAGAL salin afr.prx (kode %d, errno %d).", r, errno);
+        g_prog = -1;
+        if (r == -1) snprintf(g_msg, sizeof g_msg, "GAGAL: afr.prx tidak ada di dalam PKG (kode -1). Build ulang PKG.");
+        else snprintf(g_msg, sizeof g_msg, "GAGAL salin afr.prx (kode %d, terbaca %d dari %d KB).",
+                      r, (int)(g_ctotal / 1024), (int)(g_csize / 1024));
         notify("Install gagal: salin afr.prx");
         return false;
     }
     r = install_rpf();
     if (r == -8) {
+        g_prog = -1;
         snprintf(g_msg, sizeof g_msg, "GAGAL menghapus folder AFR/CUSA00419 lama. Hapus manual lewat FTP.");
         notify("Install gagal: folder AFR lama");
         return false;
     }
     if (r != 0) {
-        snprintf(g_msg, sizeof g_msg, "GAGAL salin update.rpf (kode %d, errno %d). Cek ruang kosong HDD.", r, errno);
+        g_prog = -1;
+        if (r == -1) snprintf(g_msg, sizeof g_msg, "GAGAL: update.rpf tidak ada di dalam PKG (kode -1). Build ulang PKG.");
+        else snprintf(g_msg, sizeof g_msg, "GAGAL salin update.rpf (kode %d, terbaca %d dari %d KB). Cek ruang kosong HDD.",
+                      r, (int)(g_ctotal / 1024), (int)(g_csize / 1024));
         notify("Install gagal: salin update.rpf");
         return false;
     }
+    step(96, "Mendaftarkan afr.prx di plugins.ini...");
     r = update_ini_add_afr();
     if (r != 0) {
+        g_prog = -1;
         snprintf(g_msg, sizeof g_msg, "update.rpf tersalin, plugins.ini GAGAL (kode %d, errno %d).", r, errno);
         notify("plugins.ini gagal");
         return false;
     }
     logline("pasang update.rpf sukses", 0, 0);
-    snprintf(g_msg, sizeof g_msg, "update.rpf dan AFR terpasang!");
+    step(100, "update.rpf dan AFR terpasang!");
     notify("update.rpf dan AFR terpasang!");
     return true;
 }
 
 static bool do_uninstall(void)
 {
+    g_prog = -1;
     int r = update_ini_remove();
     prx_unlock();                     /* PRX terkunci hanya-baca; buka dulu agar installer bisa menghapus */
     remove(PRX_DST);
@@ -694,7 +755,19 @@ static void render(int sel, bool prxOk, bool iniOk, const char *msg, int msgStat
     rrect(PX, 862, PW, 104, 18, BLACK, BLACK, 165);
     Color mc = msgState == 1 ? GREEN : (msgState == 2 ? RED : LAV);
     rrect(PX, 878, 6, 72, 3, mc, mc, 255);
-    draw_wrapped(fReg28, PX + 32, 905, PW - 64, 36, msg, WHITE, 2);
+    if (g_prog >= 0) {                       /* mode progres: teks di atas, bar di bawah */
+        int pr = g_prog > 100 ? 100 : g_prog;
+        Color c1 = pr >= 100 ? GREEN : PINK, c2 = pr >= 100 ? GREEN : PURPLE;
+        draw_wrapped(fReg28, PX + 32, 893, PW - 64, 36, msg, WHITE, 2);
+        int bx = PX + 32, bw = PW - 64 - 90, by = 944;
+        rrect(bx, by, bw, 12, 6, LAV, LAV, 60);                     /* alur bar */
+        int fw = bw * pr / 100;
+        if (fw >= 12) rrect(bx, by, fw, 12, 6, c1, c2, 255);       /* isi bar */
+        else if (fw > 0) rrect(bx, by, 12, 12, 6, c1, c1, 255);
+        char pc[8]; snprintf(pc, sizeof pc, "%d%%", pr);
+        draw_text(fReg28, bx + bw + 16, by + 12, pc, WHITE);
+    } else
+        draw_wrapped(fReg28, PX + 32, 905, PW - 64, 36, msg, WHITE, 2);
 
     /* ---- petunjuk ---- */
     draw_text(fReg28, PX, 1032, "Atas/Bawah: Pilih     X: Jalankan     O: Keluar", LAV, 200);
@@ -729,7 +802,7 @@ static void show_frame(void)
 
 static void redraw_progress(void)
 {
-    render(1, prx_exists(), ini_registered(), g_msg, 0);
+    render(g_sel, prx_exists(), ini_registered(), g_msg, 0);
     show_frame();
 }
 
@@ -787,10 +860,11 @@ int main()
         prev = cur;
 
         if (g_frameID > 20) {
-            if (pressed & ORBIS_PAD_BUTTON_UP)   { sel = (sel + 3) % 4; dirty = true; }
-            if (pressed & ORBIS_PAD_BUTTON_DOWN) { sel = (sel + 1) % 4; dirty = true; }
+            if (pressed & ORBIS_PAD_BUTTON_UP)   { sel = (sel + 3) % 4; g_prog = -1; dirty = true; }
+            if (pressed & ORBIS_PAD_BUTTON_DOWN) { sel = (sel + 1) % 4; g_prog = -1; dirty = true; }
             if (pressed & ORBIS_PAD_BUTTON_CIRCLE) break;
             if (pressed & ORBIS_PAD_BUTTON_CROSS) {
+                g_sel = sel;
                 if (sel == 0)      msgState = do_install() ? 1 : 2;
                 else if (sel == 1) msgState = do_install_rpf() ? 1 : 2;
                 else if (sel == 2) msgState = do_uninstall() ? 1 : 2;
