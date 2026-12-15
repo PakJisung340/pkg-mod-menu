@@ -4,7 +4,7 @@
  *  - Pasang: salin /app0/assets/payload/scripthook.prx ke /data/GoldHEN/plugins/
  *            lalu daftarkan di /data/GoldHEN/plugins.ini bagian [CUSA00419].
  *  - Pasang update.rpf: salin afr.prx ke /data/GoldHEN/plugins/ (didaftarkan di bagian [default])
- *            dan update.rpf ke /data/GoldHEN/AFR/CUSA00419/update/ (folder CUSA00419 lama dihapus).
+ *            dan update.rpf ke /data/GoldHEN/AFR/CUSA00419/update/ (folder dibuat kalau belum ada, tidak dihapus).
  *  - Hapus : buang PRX dan barisnya dari plugins.ini.
  * Kontrol: D-Pad Atas/Bawah = pilih, X = jalankan, O = keluar.
  * Kalau font gagal dimuat, aplikasi jatuh ke mode tanpa tampilan (langsung memasang).
@@ -60,6 +60,9 @@ extern "C" int sceSystemServiceLoadExec(const char *path, char *const argv[]);
 #define RPF_DIR       AFR_TITLE_DIR "/update"
 #define RPF_DST       RPF_DIR "/update.rpf"
 #define RPF_TMP       RPF_DST ".tmp"
+/* 1 = saat pasang Mod Menu, baris plugin lain yang bentrok (BeachMenu/Velora/Oxagon/dimz/orbx) ikut dibuang dari plugins.ini.
+   0 = hanya menambah baris scripthook.prx, tidak menyentuh baris lain. */
+#define STRIP_CONFLICTS 0
 #define LOG_PATH      "/data/GoldHEN/jisung_installer.log"
 #define FONT_REG      "/app0/assets/fonts/jisung.ttf"
 #define FONT_BOLD     "/app0/assets/fonts/jisung_bold.ttf"
@@ -273,6 +276,7 @@ static bool ini_has(const char *section, const char *path)
 
 static bool ini_registered(void) { return ini_has(TITLE_SECTION, PRX_DST); }
 
+#if STRIP_CONFLICTS
 /* Baris plugin lama yang bentrok dan harus dibuang otomatis saat pasang Jisung Patch */
 static const char *CONFLICT_LINES[] = {
     "/data/GoldHEN/plugins/BeachMenu156.prx",
@@ -319,6 +323,8 @@ static char *strip_conflicts(const char *src, size_t len, int *removed)
     return out;
 }
 
+#endif
+
 static int update_ini_add(void)
 {
     size_t len = 0;
@@ -330,11 +336,18 @@ static int update_ini_add(void)
     logline("plugins.ini terbaca: %d byte (ada=%d)", (int)len, raw != NULL);
 
     /* buang BeachMenu / Velora / Oxagon dari plugins.ini (di bagian mana pun) */
+#if STRIP_CONFLICTS
     text = strip_conflicts(raw ? raw : "", len, &removed);
     free(raw);
     if (!text) return -1;
     logline("baris plugin bentrok dihapus: %d", removed, 0);
     if (removed) changed = true;
+#else
+    (void)removed;
+    text = strdup(raw ? raw : "");
+    free(raw);
+    if (!text) return -1;
+#endif
 
     if (!buf_has(text, TITLE_SECTION, PRX_DST)) {
         char *n = ini_insert(text, TITLE_SECTION, PRX_DST, false);
@@ -396,7 +409,7 @@ struct KDirent { uint32_t fileno; uint16_t reclen; uint8_t type; uint8_t namlen;
 
 /* Hapus folder beserta seluruh isinya. Symlink hanya dibuang link-nya, tidak diikuti.
    Folder yang tidak ada dianggap sukses. */
-static bool remove_tree(const std::string &dir, int depth = 0)
+__attribute__((unused)) static bool remove_tree(const std::string &dir, int depth = 0)
 {
     if (!file_exists(dir.c_str())) return true;
     if (depth > 16) return false;
@@ -431,20 +444,20 @@ static bool remove_tree(const std::string &dir, int depth = 0)
     return sceKernelRmdir(dir.c_str()) == 0;
 }
 
-/* update.rpf disalin ke .tmp dulu, supaya salinan yang gagal tidak meninggalkan file rusak */
+/* update.rpf disalin ke .tmp dulu, supaya salinan yang gagal tidak meninggalkan file rusak.
+   Folder AFR/CUSA00419/update dibuat kalau belum ada; isi folder yang sudah ada TIDAK dihapus. */
 static int install_rpf(void)
 {
-    /* folder mod lama dibersihkan total sebelum memasang yang baru */
-    step(12, "Membersihkan folder AFR lama...");
-    if (!remove_tree(AFR_TITLE_DIR)) { logline("hapus folder AFR lama gagal", 0, 0); return -8; }
+    step(5, "Menyiapkan folder AFR...");
+    sceKernelMkdir("/data/GoldHEN", 0777);
     sceKernelMkdir("/data/GoldHEN/AFR", 0777);
     sceKernelMkdir(AFR_TITLE_DIR, 0777);
     sceKernelMkdir(RPF_DIR, 0777);
-    g_pbase = 15; g_pspan = 75;                       /* bar 15% .. 90% */
+    g_pbase = 8; g_pspan = 80;                        /* bar 8% .. 88% */
     int r = copy_file(RPF_SRC, RPF_TMP, "update.rpf");
     if (r == 0) {
-        step(92, "Memasang update.rpf...");
-        if (rename(RPF_TMP, RPF_DST) != 0) {
+        step(90, "Memasang update.rpf...");
+        if (rename(RPF_TMP, RPF_DST) != 0) {          /* timpa update.rpf lama kalau ada */
             remove(RPF_DST);
             if (rename(RPF_TMP, RPF_DST) != 0) r = -7;
         }
@@ -486,26 +499,8 @@ static bool do_install(void)
 
 static bool do_install_rpf(void)
 {
-    step(2, "Menyiapkan folder plugin...");
-    sceKernelMkdir("/data/GoldHEN", 0777);
-    sceKernelMkdir(PLUGIN_DIR, 0777);
-    g_pbase = 4; g_pspan = 6;                         /* bar 4% .. 10% */
-    int r = copy_file(AFR_SRC, AFR_DST, "afr.prx");
-    if (r != 0) {
-        g_prog = -1;
-        if (r == -1) snprintf(g_msg, sizeof g_msg, "GAGAL: afr.prx tidak ada di dalam PKG (kode -1). Build ulang PKG.");
-        else snprintf(g_msg, sizeof g_msg, "GAGAL salin afr.prx (kode %d, terbaca %d dari %d KB).",
-                      r, (int)(g_ctotal / 1024), (int)(g_csize / 1024));
-        notify("Install gagal: salin afr.prx");
-        return false;
-    }
-    r = install_rpf();
-    if (r == -8) {
-        g_prog = -1;
-        snprintf(g_msg, sizeof g_msg, "GAGAL menghapus folder AFR/CUSA00419 lama. Hapus manual lewat FTP.");
-        notify("Install gagal: folder AFR lama");
-        return false;
-    }
+    /* 1) update.rpf -> /data/GoldHEN/AFR/CUSA00419/update/ (folder dibuat kalau belum ada) */
+    int r = install_rpf();
     if (r != 0) {
         g_prog = -1;
         if (r == -1) snprintf(g_msg, sizeof g_msg, "GAGAL: update.rpf tidak ada di dalam PKG (kode -1). Build ulang PKG.");
@@ -514,11 +509,26 @@ static bool do_install_rpf(void)
         notify("Install gagal: salin update.rpf");
         return false;
     }
+
+    /* 2) afr.prx -> /data/GoldHEN/plugins/ */
+    sceKernelMkdir(PLUGIN_DIR, 0777);
+    g_pbase = 92; g_pspan = 3;                        /* bar 92% .. 95% */
+    r = copy_file(AFR_SRC, AFR_DST, "afr.prx");
+    if (r != 0) {
+        g_prog = -1;
+        if (r == -1) snprintf(g_msg, sizeof g_msg, "update.rpf terpasang, tapi afr.prx tidak ada di dalam PKG (kode -1).");
+        else snprintf(g_msg, sizeof g_msg, "update.rpf terpasang, GAGAL salin afr.prx (kode %d, terbaca %d dari %d KB).",
+                      r, (int)(g_ctotal / 1024), (int)(g_csize / 1024));
+        notify("Install gagal: salin afr.prx");
+        return false;
+    }
+
+    /* 3) tulis baris afr.prx di plugins.ini */
     step(96, "Mendaftarkan afr.prx di plugins.ini...");
     r = update_ini_add_afr();
     if (r != 0) {
         g_prog = -1;
-        snprintf(g_msg, sizeof g_msg, "update.rpf tersalin, plugins.ini GAGAL (kode %d, errno %d).", r, errno);
+        snprintf(g_msg, sizeof g_msg, "update.rpf dan afr.prx tersalin, plugins.ini GAGAL (kode %d, errno %d).", r, errno);
         notify("plugins.ini gagal");
         return false;
     }
