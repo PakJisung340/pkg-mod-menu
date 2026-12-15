@@ -107,6 +107,18 @@ static void step(int prog, const char *msg)
     if (g_redraw) g_redraw();
 }
 
+/* Ukuran file lewat fseek/ftell. st_size dari stat() OpenOrbis bisa salah di PS4
+   (mis. terbaca 3 KB untuk file 1919 KB), jadi jangan dipakai. -1 = gagal dibuka. */
+static long long file_size(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    long n = -1;
+    if (fseek(f, 0, SEEK_END) == 0) n = ftell(f);
+    fclose(f);
+    return n;
+}
+
 /* label != NULL: tampilkan persentase + bar progres di layar.
    Kode: 0 ok, -1 sumber tak bisa dibuka, -2 tujuan tak bisa dibuat, -3 memori, -4 gagal tulis,
    -5 kosong, -6 galat baca (ukuran tidak cocok), -9 ukuran file tujuan tidak sama dengan yang ditulis. */
@@ -114,22 +126,16 @@ static int copy_file(const char *src, const char *dst, const char *label = NULL)
 {
     FILE *in, *out;
     char *buf; size_t n;
-    unsigned long long total = 0, size = 0, size2 = 0, dsz = 0;
+    unsigned long long total = 0, size = 0, dsz = 0;
     int last = -1;
-    struct stat st, ds;
     const size_t CHUNK = 256 * 1024;
 
     errno = 0;                          /* supaya errno yang tampil bukan sisa dari mkdir */
     g_ctotal = g_csize = 0;
     in = fopen(src, "rb");
     if (!in) { logline("buka sumber gagal errno=%d", errno, 0); return -1; }
-    if (stat(src, &st) == 0) size = (unsigned long long)st.st_size;
-    if (fseek(in, 0, SEEK_END) == 0) {  /* ukuran kedua lewat ftell, sebagai pembanding stat */
-        long e = ftell(in);
-        if (e > 0) size2 = (unsigned long long)e;
-        fseek(in, 0, SEEK_SET);
-    }
-    if (!size) size = size2;
+    long long sz = file_size(src);
+    if (sz > 0) size = (unsigned long long)sz;
     g_csize = size;
     out = fopen(dst, "wb");
     if (!out) { logline("buka tujuan gagal errno=%d", errno, 0); fclose(in); return -2; }
@@ -153,14 +159,14 @@ static int copy_file(const char *src, const char *dst, const char *label = NULL)
     bool readErr = ferror(in) != 0;
     free(buf); fclose(in);
     if (fclose(out) != 0) return -4;
-    if (stat(dst, &ds) == 0) dsz = (unsigned long long)ds.st_size;
+    long long dz = file_size(dst);
+    if (dz > 0) dsz = (unsigned long long)dz;
     logline("salin: %d KB terbaca dari %d KB", (int)(total / 1024), (int)(size / 1024));
     logline("  ferror=%d, ukuran tujuan=%d KB", readErr, (int)(dsz / 1024));
     if (!total) return -5;
     if (dsz != total) return -9;        /* yang tertulis harus sama dengan yang terbaca */
-    /* Dulu: ukuran sumber (stat) harus persis sama, sehingga salinan yang utuh pun ditolak (-6)
-       kalau stat di /app0 memberi angka lain. Sekarang cukup: tidak ada galat baca, atau ukurannya cocok. */
-    bool sizeOk = (total == size || total == size2);
+    /* Cukup: tidak ada galat baca, atau ukurannya cocok. */
+    bool sizeOk = (total == size);
     if (readErr && !sizeOk) return -6;
     return 0;
 }
