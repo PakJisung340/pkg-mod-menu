@@ -62,7 +62,7 @@ extern "C" int sceSystemServiceLoadExec(const char *path, char *const argv[]);
 #define RPF_TMP       RPF_DST ".tmp"
 /* 1 = saat pasang Mod Menu, baris plugin lain yang bentrok (BeachMenu/Velora/Oxagon/dimz/orbx) ikut dibuang dari plugins.ini.
    0 = hanya menambah baris scripthook.prx, tidak menyentuh baris lain. */
-#define STRIP_CONFLICTS 0
+#define STRIP_CONFLICTS 1
 #define LOG_PATH      "/data/GoldHEN/jisung_installer.log"
 #define FONT_REG      "/app0/assets/fonts/jisung.ttf"
 #define FONT_BOLD     "/app0/assets/fonts/jisung_bold.ttf"
