@@ -4,7 +4,7 @@
  *  - Pasang: salin /app0/assets/payload/scripthook.prx ke /data/GoldHEN/plugins/
  *            lalu daftarkan di /data/GoldHEN/plugins.ini bagian [CUSA00419].
  *  - Pasang update.rpf: salin afr.prx ke /data/GoldHEN/plugins/ (didaftarkan di bagian [default])
- *            dan update.rpf ke /data/GoldHEN/AFR/CUSA00419/update/ (folder dibuat kalau belum ada, tidak dihapus).
+ *            dan update.rpf ke /data/GoldHEN/AFR/CUSA00419/update/ (folder CUSA00419 lama dihapus dulu).
  *  - Hapus : buang PRX dan barisnya dari plugins.ini.
  * Kontrol: D-Pad Atas/Bawah = pilih, X = jalankan, O = keluar.
  * Kalau font gagal dimuat, aplikasi jatuh ke mode tanpa tampilan (langsung memasang).
@@ -409,7 +409,7 @@ struct KDirent { uint32_t fileno; uint16_t reclen; uint8_t type; uint8_t namlen;
 
 /* Hapus folder beserta seluruh isinya. Symlink hanya dibuang link-nya, tidak diikuti.
    Folder yang tidak ada dianggap sukses. */
-__attribute__((unused)) static bool remove_tree(const std::string &dir, int depth = 0)
+static bool remove_tree(const std::string &dir, int depth = 0)
 {
     if (!file_exists(dir.c_str())) return true;
     if (depth > 16) return false;
@@ -445,9 +445,11 @@ __attribute__((unused)) static bool remove_tree(const std::string &dir, int dept
 }
 
 /* update.rpf disalin ke .tmp dulu, supaya salinan yang gagal tidak meninggalkan file rusak.
-   Folder AFR/CUSA00419/update dibuat kalau belum ada; isi folder yang sudah ada TIDAK dihapus. */
+   Kalau folder AFR/CUSA00419 sudah ada, dihapus dulu beserta isinya, lalu dibuat ulang. */
 static int install_rpf(void)
 {
+    step(3, "Menghapus folder AFR/CUSA00419 lama...");
+    if (!remove_tree(AFR_TITLE_DIR)) { logline("hapus folder AFR lama gagal", 0, 0); return -8; }
     step(5, "Menyiapkan folder AFR...");
     sceKernelMkdir("/data/GoldHEN", 0777);
     sceKernelMkdir("/data/GoldHEN/AFR", 0777);
@@ -501,6 +503,12 @@ static bool do_install_rpf(void)
 {
     /* 1) update.rpf -> /data/GoldHEN/AFR/CUSA00419/update/ (folder dibuat kalau belum ada) */
     int r = install_rpf();
+    if (r == -8) {
+        g_prog = -1;
+        snprintf(g_msg, sizeof g_msg, "GAGAL menghapus folder AFR/CUSA00419 lama. Hapus manual lewat FTP.");
+        notify("Install gagal: folder AFR lama");
+        return false;
+    }
     if (r != 0) {
         g_prog = -1;
         if (r == -1) snprintf(g_msg, sizeof g_msg, "GAGAL: update.rpf tidak ada di dalam PKG (kode -1). Build ulang PKG.");
