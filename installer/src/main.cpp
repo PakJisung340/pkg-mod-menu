@@ -1,8 +1,10 @@
 /*
  * Injector Jisung Patch - installer homebrew PS4 (OpenOrbis).
- * Menu di layar: Pasang / Hapus Mod Menu Jisung Patch / Keluar.
+ * Menu di layar: Pasang Mod Menu / Pasang update.rpf / Hapus Mod Menu / Keluar.
  *  - Pasang: salin /app0/assets/payload/scripthook.prx ke /data/GoldHEN/plugins/
  *            lalu daftarkan di /data/GoldHEN/plugins.ini bagian [CUSA00419].
+ *  - Pasang update.rpf: salin afr.prx ke /data/GoldHEN/plugins/ (didaftarkan di bagian [default])
+ *            dan update.rpf ke /data/GoldHEN/AFR/CUSA00419/update/ (folder CUSA00419 lama dihapus).
  *  - Hapus : buang PRX dan barisnya dari plugins.ini.
  * Kontrol: D-Pad Atas/Bawah = pilih, X = jalankan, O = keluar.
  * Kalau font gagal dimuat, aplikasi jatuh ke mode tanpa tampilan (langsung memasang).
@@ -15,6 +17,7 @@
 #include <math.h>
 #include <string>
 #include <iostream>
+#include <vector>
 #include <sstream>
 
 #include <orbis/libkernel.h>
@@ -49,6 +52,14 @@ extern "C" int sceSystemServiceLoadExec(const char *path, char *const argv[]);
 #define PLUGIN_DIR    "/data/GoldHEN/plugins"
 #define PRX_DST       PLUGIN_DIR "/" PRX_NAME
 #define INI_PATH      "/data/GoldHEN/plugins.ini"
+#define AFR_SRC       "/app0/assets/payload/afr.prx"
+#define AFR_DST       PLUGIN_DIR "/afr.prx"
+#define AFR_SECTION   "[default]"
+#define RPF_SRC       "/app0/assets/payload/update.rpf"
+#define AFR_TITLE_DIR "/data/GoldHEN/AFR/CUSA00419"
+#define RPF_DIR       AFR_TITLE_DIR "/update"
+#define RPF_DST       RPF_DIR "/update.rpf"
+#define RPF_TMP       RPF_DST ".tmp"
 #define LOG_PATH      "/data/GoldHEN/jisung_installer.log"
 #define FONT_REG      "/app0/assets/fonts/jisung.ttf"
 #define FONT_BOLD     "/app0/assets/fonts/jisung_bold.ttf"
@@ -78,20 +89,39 @@ static void notify(const char *msg)
     sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
 }
 
-static int copy_file(const char *src, const char *dst)
+static void (*g_redraw)(void) = NULL;   /* diisi main() kalau tampilan aktif */
+static char g_msg[160] = "Pilih menu lalu tekan X.";
+
+/* label != NULL: tampilkan persentase di layar (untuk file besar) */
+static int copy_file(const char *src, const char *dst, const char *label = NULL)
 {
     FILE *in = fopen(src, "rb"), *out;
-    char *buf; size_t n, total = 0;
+    char *buf; size_t n;
+    unsigned long long total = 0, size = 0;
+    int last = -1;
+    struct stat st;
     if (!in) return -1;
+    if (stat(src, &st) == 0) size = (unsigned long long)st.st_size;
     out = fopen(dst, "wb");
     if (!out) { fclose(in); return -2; }
-    buf = (char *)malloc(65536);
+    buf = (char *)malloc(1 << 20);
     if (!buf) { fclose(in); fclose(out); return -3; }
-    while ((n = fread(buf, 1, 65536, in)) > 0) {
+    while ((n = fread(buf, 1, 1 << 20, in)) > 0) {
         if (fwrite(buf, 1, n, out) != n) { free(buf); fclose(in); fclose(out); return -4; }
         total += n;
+        if (label && size && g_redraw) {
+            int pct = (int)(total * 100 / size);
+            if (pct != last) {
+                last = pct;
+                snprintf(g_msg, sizeof g_msg, "Menyalin %s... %d%% (jangan tutup aplikasi)", label, pct);
+                g_redraw();
+            }
+        }
     }
-    free(buf); fclose(in); fclose(out);
+    bool readErr = ferror(in) != 0;
+    free(buf); fclose(in);
+    if (fclose(out) != 0) return -4;
+    if (readErr || (size && total != size)) return -6;
     return total ? 0 : -5;
 }
 
@@ -139,34 +169,72 @@ static void prx_lock(void)
     if (chmod(PRX_DST, PRX_MODE_LOCKED) != 0) logline("chmod 0444 PRX gagal errno=%d", errno, 0);
 }
 
-static bool prx_exists(void)
+static bool file_exists(const char *path)
 {
-    FILE *f = fopen(PRX_DST, "rb");
-    if (!f) return false;
-    fclose(f);
-    return true;
+    struct stat st;
+    return stat(path, &st) == 0;
 }
 
-/* true kalau PRX_DST terdaftar di bawah [CUSA00419] pada teks t */
-static bool buf_registered(const char *t)
+static bool prx_exists(void) { return file_exists(PRX_DST); }
+
+/* Cari baris yang isinya persis 'want' (spasi/CR diabaikan), mulai dari p.
+   stopAtSection: berhenti begitu bertemu header bagian lain. Mengembalikan awal baris. */
+static const char *find_line(const char *p, const char *want, bool stopAtSection)
 {
-    if (!t) return false;
-    char *sec = strstr((char *)t, TITLE_SECTION);
+    size_t wl = strlen(want);
+    while (p && *p) {
+        const char *eol = strchr(p, '\n');
+        const char *a = p, *z = eol ? eol : p + strlen(p);
+        while (a < z && (*a == ' ' || *a == '\t')) a++;
+        while (z > a && (z[-1] == '\r' || z[-1] == ' ' || z[-1] == '\t')) z--;
+        size_t ll = (size_t)(z - a);
+        if (ll >= wl && memcmp(a, want, wl) == 0 &&
+            (ll == wl || (ll == wl + 5 && memcmp(a + wl, "=true", 5) == 0))) return p;
+        if (stopAtSection && ll && *a == '[') return NULL;
+        p = eol ? eol + 1 : NULL;
+    }
+    return NULL;
+}
+
+/* true kalau path terdaftar di bawah bagian section */
+static bool buf_has(const char *t, const char *section, const char *path)
+{
+    const char *sec = t ? find_line(t, section, false) : NULL;
     if (!sec) return false;
-    char *next = strchr(sec + 1, '[');
-    char *hit = strstr(sec, PRX_DST);
-    return hit && (!next || hit < next);
+    const char *body = strchr(sec, '\n');
+    return body && find_line(body + 1, path, true);
 }
 
-/* true kalau PRX_DST terdaftar di bawah [CUSA00419] */
-static bool ini_registered(void)
+/* Sisipkan path tepat di bawah header section; bagian dibuat kalau belum ada
+   ([default] di paling atas, lainnya di paling bawah). Caller free(). */
+static char *ini_insert(const char *t, const char *section, const char *path, bool newAtTop)
+{
+    size_t len = strlen(t), cap = len + strlen(section) + strlen(path) + 8;
+    char *out = (char *)malloc(cap);
+    if (!out) return NULL;
+    const char *sec = find_line(t, section, false);
+    if (sec) {
+        const char *eol = strchr(sec, '\n');
+        size_t head = eol ? (size_t)(eol - t) + 1 : len;
+        snprintf(out, cap, "%.*s%s%s\n%s", (int)head, t, eol ? "" : "\n", path, t + head);
+    } else if (newAtTop) {
+        snprintf(out, cap, "%s\n%s\n%s", section, path, t);
+    } else {
+        snprintf(out, cap, "%s%s%s\n%s\n", t, (len && t[len - 1] != '\n') ? "\n" : "", section, path);
+    }
+    return out;
+}
+
+static bool ini_has(const char *section, const char *path)
 {
     size_t len = 0;
     char *t = read_all(INI_PATH, &len);
-    bool ok = buf_registered(t);
+    bool ok = buf_has(t, section, path);
     free(t);
     return ok;
 }
+
+static bool ini_registered(void) { return ini_has(TITLE_SECTION, PRX_DST); }
 
 /* Baris plugin lama yang bentrok dan harus dibuang otomatis saat pasang Jisung Patch */
 static const char *CONFLICT_LINES[] = {
@@ -216,50 +284,47 @@ static char *strip_conflicts(const char *src, size_t len, int *removed)
 
 static int update_ini_add(void)
 {
-    size_t len = 0, len2 = 0;
+    size_t len = 0;
     char *raw = read_all(INI_PATH, &len);
-    char *old = NULL, *out, *chk, *sec = NULL;
-    int r, removed = 0;
+    char *text;
+    int removed = 0;
+    bool changed = false;
 
     logline("plugins.ini terbaca: %d byte (ada=%d)", (int)len, raw != NULL);
 
     /* buang BeachMenu / Velora / Oxagon dari plugins.ini (di bagian mana pun) */
-    if (raw) {
-        old = strip_conflicts(raw, len, &removed);
-        free(raw);
-        if (!old) return -1;
-        len = strlen(old);
-    }
+    text = strip_conflicts(raw ? raw : "", len, &removed);
+    free(raw);
+    if (!text) return -1;
     logline("baris plugin bentrok dihapus: %d", removed, 0);
+    if (removed) changed = true;
 
-    if (buf_registered(old)) {            /* sudah terdaftar: cukup simpan hasil pembersihan */
-        r = removed ? write_ini(old) : 0;
-        free(old);
-        return r;
+    if (!buf_has(text, TITLE_SECTION, PRX_DST)) {
+        char *n = ini_insert(text, TITLE_SECTION, PRX_DST, false);
+        free(text);
+        if (!n) return -1;
+        text = n; changed = true;
     }
-    if (old) sec = strstr(old, TITLE_SECTION);
-
-    out = (char *)malloc(len + 512);
-    if (!out) { free(old); return -1; }
-    out[0] = 0;
-    if (old && sec) {
-        char *eol = strchr(sec, '\n');
-        size_t head = eol ? (size_t)(eol - old) + 1 : len;
-        memcpy(out, old, head); out[head] = 0;
-        if (!eol) strcat(out, "\n");
-        strcat(out, PRX_DST "\n");
-        if (eol) strcat(out, old + head);
-    } else {
-        if (old) strcat(out, old);
-        if (old && len && old[len - 1] != '\n') strcat(out, "\n");
-        strcat(out, TITLE_SECTION "\n" PRX_DST "\n");
-    }
-    r = write_ini(out);
-    free(old); free(out);
+    int r = changed ? write_ini(text) : 0;
+    free(text);
     if (r != 0) return r;
-    chk = read_all(INI_PATH, &len2);
-    if (!chk || !strstr(chk, PRX_DST)) { free(chk); logline("verifikasi plugins.ini gagal", 0, 0); return -6; }
-    free(chk);
+    if (!ini_registered()) { logline("verifikasi plugins.ini gagal", 0, 0); return -6; }
+    return 0;
+}
+
+/* daftarkan afr.prx di bawah [default] */
+static int update_ini_add_afr(void)
+{
+    size_t len = 0;
+    char *raw = read_all(INI_PATH, &len);
+    if (raw && buf_has(raw, AFR_SECTION, AFR_DST)) { free(raw); return 0; }
+    char *text = ini_insert(raw ? raw : "", AFR_SECTION, AFR_DST, true);
+    free(raw);
+    if (!text) return -1;
+    int r = write_ini(text);
+    free(text);
+    if (r != 0) return r;
+    if (!ini_has(AFR_SECTION, AFR_DST)) { logline("verifikasi baris afr gagal", 0, 0); return -6; }
     return 0;
 }
 
@@ -288,7 +353,63 @@ static int update_ini_remove(void)
     return r;
 }
 
-static char g_msg[160] = "Pilih menu lalu tekan X.";
+/* entri direktori gaya FreeBSD (yang dikembalikan sceKernelGetdents) */
+struct KDirent { uint32_t fileno; uint16_t reclen; uint8_t type; uint8_t namlen; char name[256]; };
+#define KDT_DIR 4
+
+/* Hapus folder beserta seluruh isinya. Symlink hanya dibuang link-nya, tidak diikuti.
+   Folder yang tidak ada dianggap sukses. */
+static bool remove_tree(const std::string &dir, int depth = 0)
+{
+    if (!file_exists(dir.c_str())) return true;
+    if (depth > 16) return false;
+    int fd = sceKernelOpen(dir.c_str(), 0 /* O_RDONLY */, 0);
+    if (fd < 0) return false;
+
+    /* catat dulu semua isinya, baru hapus (jangan menghapus sambil membaca daftar) */
+    std::vector<std::pair<std::string, int> > items;
+    std::vector<char> buf(65536);
+    int n;
+    while ((n = sceKernelGetdents(fd, &buf[0], (int)buf.size())) > 0) {
+        for (int off = 0; off < n; ) {
+            const KDirent *e = (const KDirent *)&buf[off];
+            if (!e->reclen) break;
+            if (e->fileno && strcmp(e->name, ".") && strcmp(e->name, ".."))
+                items.push_back(std::make_pair(dir + "/" + e->name, (int)e->type));
+            off += e->reclen;
+        }
+    }
+    sceKernelClose(fd);
+    if (n < 0) return false;
+
+    for (size_t i = 0; i < items.size(); i++) {
+        const char *p = items[i].first.c_str();
+        if (items[i].second == KDT_DIR) {
+            if (!remove_tree(items[i].first, depth + 1)) return false;
+        } else if (sceKernelUnlink(p) != 0) {
+            chmod(p, 0666);                     /* file hanya-baca: buka izinnya lalu coba lagi */
+            if (sceKernelUnlink(p) != 0) return false;
+        }
+    }
+    return sceKernelRmdir(dir.c_str()) == 0;
+}
+
+/* update.rpf disalin ke .tmp dulu, supaya salinan yang gagal tidak meninggalkan file rusak */
+static int install_rpf(void)
+{
+    /* folder mod lama dibersihkan total sebelum memasang yang baru */
+    if (!remove_tree(AFR_TITLE_DIR)) { logline("hapus folder AFR lama gagal", 0, 0); return -8; }
+    sceKernelMkdir("/data/GoldHEN/AFR", 0777);
+    sceKernelMkdir(AFR_TITLE_DIR, 0777);
+    sceKernelMkdir(RPF_DIR, 0777);
+    int r = copy_file(RPF_SRC, RPF_TMP, "update.rpf");
+    if (r == 0 && rename(RPF_TMP, RPF_DST) != 0) {
+        remove(RPF_DST);
+        if (rename(RPF_TMP, RPF_DST) != 0) r = -7;
+    }
+    if (r != 0) remove(RPF_TMP);
+    return r;
+}
 
 static bool do_install(void)
 {
@@ -311,6 +432,39 @@ static bool do_install(void)
     logline("selesai sukses", 0, 0);
     snprintf(g_msg, sizeof g_msg, "Mod Menu Jisung Patch terpasang! Buka game GTA 5 JISUNG PATCH.");
     notify("Jisung Patch terpasang!\nBuka game GTA 5 JISUNG PATCH");
+    return true;
+}
+
+static bool do_install_rpf(void)
+{
+    sceKernelMkdir("/data/GoldHEN", 0777);
+    sceKernelMkdir(PLUGIN_DIR, 0777);
+    int r = copy_file(AFR_SRC, AFR_DST);
+    if (r != 0) {
+        snprintf(g_msg, sizeof g_msg, "GAGAL salin afr.prx (kode %d, errno %d).", r, errno);
+        notify("Install gagal: salin afr.prx");
+        return false;
+    }
+    r = install_rpf();
+    if (r == -8) {
+        snprintf(g_msg, sizeof g_msg, "GAGAL menghapus folder AFR/CUSA00419 lama. Hapus manual lewat FTP.");
+        notify("Install gagal: folder AFR lama");
+        return false;
+    }
+    if (r != 0) {
+        snprintf(g_msg, sizeof g_msg, "GAGAL salin update.rpf (kode %d, errno %d). Cek ruang kosong HDD.", r, errno);
+        notify("Install gagal: salin update.rpf");
+        return false;
+    }
+    r = update_ini_add_afr();
+    if (r != 0) {
+        snprintf(g_msg, sizeof g_msg, "update.rpf tersalin, plugins.ini GAGAL (kode %d, errno %d).", r, errno);
+        notify("plugins.ini gagal");
+        return false;
+    }
+    logline("pasang update.rpf sukses", 0, 0);
+    snprintf(g_msg, sizeof g_msg, "update.rpf dan AFR terpasang!");
+    notify("update.rpf dan AFR terpasang!");
     return true;
 }
 
@@ -491,7 +645,7 @@ static void load_bg(void)
 /* gambar seluruh UI ke bb */
 static void render(int sel, bool prxOk, bool iniOk, const char *msg, int msgState)
 {
-    static const char *items[3] = {"Pasang Mod Menu Jisung Patch", "Hapus Mod Menu", "Keluar"};
+    static const char *items[4] = {"Pasang Mod Menu Jisung Patch", "Pasang update.rpf", "Hapus Mod Menu", "Keluar"};
     const int PX = 70, PW = 700;
 
     memcpy(bb, bgbuf, (size_t)W * H * 4);
@@ -503,34 +657,36 @@ static void render(int sel, bool prxOk, bool iniOk, const char *msg, int msgStat
     draw_text(fReg28, PX, 272, "Installer Mod Menu GTA V  |  CUSA00419", LAV, 230);
 
     /* ---- kartu status ---- */
-    rrect(PX, 318, PW, 156, 18, BLACK, BLACK, 165);
-    rrect_border(PX, 318, PW, 156, 18, 2, PURPLE, 150);
-    rrect(PX, 340, 6, 112, 3, PINK, PURPLE, 255);
-    const char *vals[2]  = { prxOk ? "Terpasang" : "Belum terpasang", iniOk ? "Terdaftar" : "Belum terdaftar" };
-    bool ok[2] = { prxOk, iniOk };
-    const char *labs[2]  = { "Plugin PRX", "plugins.ini" };
-    for (int i = 0; i < 2; i++) {
-        int by = 384 + i * 54;
-        draw_text(fReg34, PX + 36, by, labs[i], WHITE, 235);
+    rrect(PX, 312, PW, 178, 18, BLACK, BLACK, 165);
+    rrect_border(PX, 312, PW, 178, 18, 2, PURPLE, 150);
+    rrect(PX, 332, 6, 138, 3, PINK, PURPLE, 255);
+    bool afrOk = file_exists(AFR_DST) && ini_has(AFR_SECTION, AFR_DST), rpfOk = file_exists(RPF_DST);
+    bool ok[4] = { prxOk, iniOk, afrOk, rpfOk };
+    const char *vals[4] = { prxOk ? "Terpasang" : "Belum terpasang", iniOk ? "Terdaftar" : "Belum terdaftar",
+                            afrOk ? "Terpasang" : "Belum terpasang", rpfOk ? "Terpasang" : "Belum terpasang" };
+    const char *labs[4] = { "Plugin PRX", "plugins.ini", "Plugin AFR", "update.rpf" };
+    for (int i = 0; i < 4; i++) {
+        int by = 351 + i * 40;
+        draw_text(fReg28, PX + 36, by, labs[i], WHITE, 235);
         int vx = PX + 360;                       /* kolom nilai rata kiri, titik sejajar */
-        draw_text(fBold34, vx, by, vals[i], ok[i] ? GREEN : RED);
-        dot(vx - 26, by - 12, 9, ok[i] ? GREEN : RED);
+        draw_text(fReg28, vx, by, vals[i], ok[i] ? GREEN : RED);
+        dot(vx - 26, by - 10, 8, ok[i] ? GREEN : RED);
     }
 
     /* ---- menu ---- */
-    for (int i = 0; i < 3; i++) {
-        int y = 512 + i * 112, h = 92;
+    for (int i = 0; i < 4; i++) {
+        int y = 506 + i * 86, h = 74;
         bool on = (i == sel);
         if (on) {
             rrect(PX - 4, y - 4, PW + 8, h + 8, 24, PINK, PURPLE, 70);   /* cahaya di luar */
             rrect(PX, y, PW, h, 20, PINK, PURPLE, 255);
             rrect_border(PX, y, PW, h, 20, 2, WHITE, 200);
             arrow(PX + 30, y + h / 2, 22, WHITE);
-            draw_text(fBold34, PX + 72, y + 59, items[i], WHITE);
+            draw_text(fBold34, PX + 72, y + 49, items[i], WHITE);
         } else {
             rrect(PX, y, PW, h, 20, BLACK, BLACK, 150);
             rrect_border(PX, y, PW, h, 20, 2, LAV, 70);
-            draw_text(fReg34, PX + 72, y + 59, items[i], WHITE, 225);
+            draw_text(fReg34, PX + 72, y + 49, items[i], WHITE, 225);
         }
     }
 
@@ -558,6 +714,23 @@ static void exit_app(int pad)
     sceSystemServiceLoadExec("exit", NULL);  /* tidak kembali kalau berhasil */
     sceKernelUsleep(1000000);
     exit(0);                                 /* cadangan kalau LoadExec gagal */
+}
+
+static int g_frameID = 0;
+
+static void show_frame(void)
+{
+    present();
+    scene->SubmitFlip(g_frameID);
+    scene->FrameWait(g_frameID);
+    scene->FrameBufferSwap();
+    g_frameID++;
+}
+
+static void redraw_progress(void)
+{
+    render(1, prx_exists(), ini_registered(), g_msg, 0);
+    show_frame();
 }
 
 int main()
@@ -599,7 +772,8 @@ int main()
     sceUserServiceGetInitialUser(&userID);
     pad = scePadOpen(userID, 0, 0, NULL);
 
-    int sel = 0, frameID = 0, msgState = 0;
+    int sel = 0, msgState = 0;
+    g_redraw = redraw_progress;
     unsigned prev = 0xFFFFFFFFu; /* anggap semua tombol "sedang ditahan" sampai dilepas */
     bool prxOk = prx_exists(), iniOk = ini_registered();
     bool dirty = true;
@@ -612,13 +786,14 @@ int main()
         unsigned pressed = cur & ~prev;
         prev = cur;
 
-        if (frameID > 20) {
-            if (pressed & ORBIS_PAD_BUTTON_UP)   { sel = (sel + 2) % 3; dirty = true; }
-            if (pressed & ORBIS_PAD_BUTTON_DOWN) { sel = (sel + 1) % 3; dirty = true; }
+        if (g_frameID > 20) {
+            if (pressed & ORBIS_PAD_BUTTON_UP)   { sel = (sel + 3) % 4; dirty = true; }
+            if (pressed & ORBIS_PAD_BUTTON_DOWN) { sel = (sel + 1) % 4; dirty = true; }
             if (pressed & ORBIS_PAD_BUTTON_CIRCLE) break;
             if (pressed & ORBIS_PAD_BUTTON_CROSS) {
                 if (sel == 0)      msgState = do_install() ? 1 : 2;
-                else if (sel == 1) msgState = do_uninstall() ? 1 : 2;
+                else if (sel == 1) msgState = do_install_rpf() ? 1 : 2;
+                else if (sel == 2) msgState = do_uninstall() ? 1 : 2;
                 else break;
                 prxOk = prx_exists();
                 iniOk = ini_registered();
@@ -627,11 +802,7 @@ int main()
         }
 
         if (dirty) { render(sel, prxOk, iniOk, g_msg, msgState); dirty = false; }
-        present();
-        scene->SubmitFlip(frameID);
-        scene->FrameWait(frameID);
-        scene->FrameBufferSwap();
-        frameID++;
+        show_frame();
     }
     exit_app(pad);
     return 0;
