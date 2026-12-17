@@ -18,16 +18,14 @@ jobs:
       - name: Cek PRX
         run: test -f installer/assets/scripthook.prx || { echo "::error::installer/assets/scripthook.prx belum ada"; exit 1; }
 
-      # File yang tidak ada di repo diambil dari GitHub Release ber-tag "payload"
-      # (perlu untuk update.rpf di atas 100 MB, batas git).
-      - name: Cek afr.prx dan update.rpf
+      # afr.prx yang tidak ada di repo diambil dari GitHub Release ber-tag "payload".
+      - name: Cek afr.prx
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for f in afr.prx update.rpf; do
-            [ -f "installer/assets/$f" ] || gh release download payload --repo "$GITHUB_REPOSITORY" --pattern "$f" --dir installer/assets || true
-            test -s "installer/assets/$f" || { echo "::error::$f belum ada (taruh di installer/assets/ atau di Release 'payload')"; exit 1; }
-          done
+          f=afr.prx
+          [ -f "installer/assets/$f" ] || gh release download payload --repo "$GITHUB_REPOSITORY" --pattern "$f" --dir installer/assets || true
+          test -s "installer/assets/$f" || { echo "::error::$f belum ada (taruh di installer/assets/ atau di Release 'payload')"; exit 1; }
 
       - name: Paket build
         run: |
@@ -104,7 +102,6 @@ jobs:
           fi
           cp ../installer/assets/scripthook.prx assets/payload/scripthook.prx
           cp ../installer/assets/afr.prx assets/payload/afr.prx
-          mv ../installer/assets/update.rpf assets/payload/update.rpf
           cp ../installer/icon0.png sce_sys/icon0.png
           rm -f sce_sys/param.sfo
           sed -i -E 's/^TITLE +:=.*/TITLE       := Injector Jisung Patch/; s/^TITLE_ID +:=.*/TITLE_ID    := JISU00001/; s/^CONTENT_ID +:=.*/CONTENT_ID  := IV0000-JISU00001_00-JISUNGINSTALL000/; s/^LIBS +:=.*/LIBS        := -lc -lkernel -lc++ -lSceVideoOut -lSceSysmodule -lSceFreeType -lScePad -lSceUserService -lSceSystemService/' Makefile
